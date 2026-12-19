@@ -437,6 +437,11 @@ func (a *App) handler(assets fs.FS) http.Handler {
 				a.mu.Unlock()
 				reply(w, true)
 			})
+			var releases releaseCache
+			p.Get("/version", func(w http.ResponseWriter, r *http.Request) {
+				latest := releases.get("https://api.github.com/repos/"+repository+"/releases")
+				reply(w, versionInfo(version, latest))
+			})
 			p.Get("/state", func(w http.ResponseWriter, r *http.Request) { reply(w, a.snapshot()) })
 			p.Get("/events", func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -542,7 +547,7 @@ func Run(assets fs.FS) {
 	a.wg.Go(func() { a.telegram(ctx) })
 	a.wg.Go(func() { a.cleanup(ctx) })
 	srv := &http.Server{Addr: env("TGX_ADDR", "127.0.0.1:8080"), Handler: a.handler(assets), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
-	log.Printf("TG-X %s", srv.Addr)
+	log.Printf("TG-X %s (%s) %s", version, revision, srv.Addr)
 	go func() { <-ctx.Done(); srv.Close() }()
 	if e = srv.ListenAndServe(); e != nil && e != http.ErrServerClosed {
 		log.Fatal(e)

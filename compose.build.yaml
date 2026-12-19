@@ -1,0 +1,11 @@
+services:
+  tg-x:
+    image: tg-x:local
+    pull_policy: build
+    build:
+      context: .
+      platforms:
+        - linux/amd64
+      args:
+        VERSION: "${VERSION:-dev}"
+        REVISION: "${REVISION:-unknown}"

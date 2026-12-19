@@ -1,11 +1,7 @@
 services:
   tg-x:
-    image: tg-x:local
+    image: "${TGX_IMAGE:-ghcr.io/luoye663/tg-x:latest}"
     platform: linux/amd64
-    build:
-      context: .
-      platforms:
-        - linux/amd64
     init: true
     restart: unless-stopped
     user: "${TGX_UID:-0}:${TGX_GID:-0}"

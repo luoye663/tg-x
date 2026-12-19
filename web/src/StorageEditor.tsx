@@ -209,7 +209,7 @@ export function StorageEditor({
     </form>
   );
 }
-export function ProxyTest({ address }: { address?: string }) {
+export function ProxyTest() {
   const [busy, set] = useState(false);
   return (
     <Button
@@ -224,7 +224,7 @@ export function ProxyTest({ address }: { address?: string }) {
         set(true);
         await run(async () => {
           const res = await api<{ message: string }>("/proxy/test", {
-            Proxy: field?.value ?? "***",
+            Proxy: field?.value.trim() ?? "***",
           });
           toast(res.message);
         }, "");
@@ -233,7 +233,6 @@ export function ProxyTest({ address }: { address?: string }) {
     >
       <PlugZap />
       {busy ? "检测中…" : "测试代理连接"}
-      {address && " · " + address}
     </Button>
   );
 }

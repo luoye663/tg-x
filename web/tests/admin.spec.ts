@@ -51,6 +51,13 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   await button("显示 Bot Token").click();
   await expect(token).toHaveJSProperty("type", "text");
   await proxy.fill(address);
+  await page.route("**/proxy/test", (route) =>
+    route.fulfill({ json: { message: "测试成功" } }),
+  );
+  const probe = page.waitForRequest("**/proxy/test");
+  await button("测试代理连接").click();
+  expect((await probe).postDataJSON()).toEqual({ Proxy: address });
+  await page.unroute("**/proxy/test");
   await page.getByLabel("分组保存").selectOption("off");
   await button("保存设置").click();
   await expect(page.getByText("配置已保存")).toBeVisible();

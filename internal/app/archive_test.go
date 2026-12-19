@@ -366,3 +366,21 @@ func TestXVerificationFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyProbe(t *testing.T) {
+	for code, want := range map[int]string{200: "", 403: "拒绝访问", 404: "HTTP 404", 429: "限流", 0: "超时"} {
+		client := &http.Client{Transport: verificationTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != "https://x.com/robots.txt" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
+				t.Fatal("代理探测请求不符合预期")
+			}
+			if code == 0 {
+				return nil, context.DeadlineExceeded
+			}
+			return &http.Response{StatusCode: code, Body: http.NoBody}, nil
+		})}
+		err := probeX(t.Context(), client)
+		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Fatal(code, err)
+		}
+	}
+}

@@ -7,12 +7,14 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -383,20 +385,41 @@ func (a *App) testProxy(w http.ResponseWriter, r *http.Request) {
 	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", "https://cdn.syndication.twimg.com/", nil)
-	res, e := client.Do(req)
-	if e != nil {
-		msg := "代理连接失败，请检查地址和网络"
-		if strings.Contains(strings.ToLower(e.Error()), "auth") {
-			msg = "代理认证失败，请检查用户名和密码"
+	start := time.Now()
+	if err := probeX(ctx, client); err != nil {
+		reject(w, err)
+		return
+	}
+	reply(w, M{"message": fmt.Sprintf("代理连接成功，已通过 %s 访问 X，耗时 %d ms", u.Host, time.Since(start).Milliseconds())})
+}
+
+// 使用公开资源测试 HTTPS 连通性，避免 CDN 根路径固定返回 404。
+func probeX(ctx context.Context, client *http.Client) error {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://x.com/robots.txt", nil)
+	res, err := client.Do(req)
+	if err != nil {
+		var network net.Error
+		msg := strings.ToLower(err.Error())
+		switch {
+		case errors.As(err, &network) && network.Timeout():
+			return errors.New("代理连接超时，请检查地址和网络")
+		case strings.Contains(msg, "auth"):
+			return errors.New("代理认证失败，请检查用户名和密码")
+		case errors.Is(err, syscall.ECONNREFUSED), strings.Contains(msg, "connection refused"):
+			return errors.New("连接被拒绝，请检查代理地址、端口和出口")
+		default:
+			return errors.New("代理连接失败，请检查地址和网络")
 		}
-		reject(w, errors.New(msg))
-		return
 	}
-	res.Body.Close()
-	if res.StatusCode == 429 {
-		reject(w, errors.New("代理已连通，X 请求限流"))
-		return
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusForbidden:
+		return errors.New("代理已连通，X 拒绝访问（HTTP 403），请检查代理出口")
+	case http.StatusTooManyRequests:
+		return errors.New("代理已连通，X 请求限流（HTTP 429），请稍后重试")
+	default:
+		return fmt.Errorf("代理已连通，X 测试地址响应异常（HTTP %d）", res.StatusCode)
 	}
-	reply(w, M{"message": fmt.Sprintf("已通过 %s 连接 X，HTTP %d", u.Host, res.StatusCode)})
 }

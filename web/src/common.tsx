@@ -153,7 +153,7 @@ export function Toast() {
   return msg ? (
     <div
       role="status"
-      className="fixed bottom-8 z-100 left-1/2 -translate-x-1/2 flex gap-2 items-center px-5 py-3 rounded-xl shadow-xl text-white bg-slate-900 min-w-max"
+      className="fixed bottom-8 z-100 left-1/2 -translate-x-1/2 flex gap-2 items-center px-5 py-3 rounded-xl shadow-xl text-white bg-slate-900 w-max max-w-[92vw] break-words"
     >
       {msg.bad ? (
         <AlertCircle className="text-rose-400" />

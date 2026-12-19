@@ -432,7 +432,7 @@ export function Settings({ s }: { s: State }) {
               />
             </Field>
           </div>
-          <ProxyTest address={s.proxyHost} />
+          <ProxyTest />
           <small>
             保存后自动连接。API ID 和 API Hash 来自
             my.telegram.org，机器人令牌由 @BotFather 创建。

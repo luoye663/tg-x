@@ -199,6 +199,10 @@ func TestXProxyRouting(t *testing.T) {
 		t.Fatal("verification bypassed proxy")
 	}
 	before := len(requests)
+	if probeX(ctx, cl) == nil || len(requests) <= before {
+		t.Fatal("probe bypassed proxy")
+	}
+	before = len(requests)
 	if len(xmedia.Embedded(ctx, "123", addr)) != 0 || len(requests) <= before {
 		t.Fatal("media bypassed proxy")
 	}

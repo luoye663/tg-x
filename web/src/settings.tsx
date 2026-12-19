@@ -3,6 +3,8 @@ import { ArchiveSettings, readPrefs, XAccount } from "./ArchiveSettings";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Eye,
+  EyeOff,
   Pencil,
   Trash2,
   Plus,
@@ -308,12 +310,67 @@ function Editor({
     </form>
   );
 }
+function SecretField({
+  name,
+  label,
+  value,
+  placeholder,
+}: {
+  name: "Hash" | "Token";
+  label: string;
+  value: string;
+  placeholder: string;
+}) {
+  const [visible, setVisible] = useState(false);
+  const action = (visible ? "隐藏 " : "显示 ") + label;
+  return (
+    <div className="field">
+      <label htmlFor={name}>{label}</label>
+      <div className="relative">
+        <Input
+          id={name}
+          name={name}
+          type={visible ? "text" : "password"}
+          className="pr-11"
+          defaultValue={value}
+          autoComplete="new-password"
+          spellCheck={false}
+          placeholder={placeholder}
+        />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="absolute right-0 top-0"
+          aria-label={action}
+          title={action}
+          onClick={() => setVisible(!visible)}
+        >
+          {visible ? <EyeOff /> : <Eye />}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function Settings({ s }: { s: State }) {
-  const c = s.config;
+  const settings = useQuery({
+    queryKey: ["settings", s.config.Version],
+    queryFn: () => api<Config>("/settings"),
+    gcTime: 0,
+    staleTime: Infinity,
+  });
   const { data: tools, refetch } = useQuery({
     queryKey: ["tools"],
     queryFn: () => api<Record<string, boolean>>("/tools"),
   });
+  const c = settings.data;
+  if (!c)
+    return settings.error ? (
+      <Button onClick={() => settings.refetch()}>读取设置失败，点击重试</Button>
+    ) : (
+      <p>正在读取设置…</p>
+    );
   return (
     <>
       <Head title="系统设置" note="管理 Telegram 连接与下载策略。" />
@@ -353,29 +410,21 @@ export function Settings({ s }: { s: State }) {
                 defaultValue={c.APIID || ""}
               />
             </Field>
-            <Field label="API Hash">
-              <Input
-                type="password"
-                name="Hash"
-                autoComplete="new-password"
-                placeholder={
-                  c.APIID ? "已配置，留空保持原值" : "来自 my.telegram.org"
-                }
-              />
-            </Field>
-            <Field label="Bot Token">
-              <Input
-                type="password"
-                name="Token"
-                autoComplete="new-password"
-                placeholder={
-                  c.APIID ? "已配置，留空保持原值" : "来自 @BotFather"
-                }
-              />
-            </Field>
+            <SecretField
+              name="Hash"
+              label="API Hash"
+              value={c.Hash}
+              placeholder="来自 my.telegram.org"
+            />
+            <SecretField
+              name="Token"
+              label="Bot Token"
+              value={c.Token}
+              placeholder="来自 @BotFather"
+            />
             <Field label="SOCKS5 代理（可选）">
               <Input
-                type="password"
+                spellCheck={false}
                 name="Proxy"
                 defaultValue={c.Proxy}
                 placeholder="socks5://host:port"

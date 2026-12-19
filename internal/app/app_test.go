@@ -435,3 +435,31 @@ func TestProgressThrottleAndFlood(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestSettingsSecretsOnlyForAdmin(t *testing.T) {
+	a := testApp(t)
+	a.cfg.Hash = "private-hash"
+	a.cfg.Token = "private-token"
+	a.cfg.Proxy = "socks5://user:private-password@localhost:1080"
+	a.sessions["admin"] = time.Now().Add(time.Minute)
+	h := a.handler(nil)
+	get := func(path, session string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/"+path, nil)
+		req.AddCookie(&http.Cookie{Name: "tgx", Value: session})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	if w := get("settings", "unknown"); w.Code != 401 || strings.Contains(w.Body.String(), "private-") {
+		t.Fatal("未登录也能读取配置")
+	}
+	w := get("settings", "admin")
+	var cfg config.Config
+	must(t, json.Unmarshal(w.Body.Bytes(), &cfg))
+	if w.Header().Get("Cache-Control") != "no-store" || cfg.Hash != a.cfg.Hash || cfg.Token != a.cfg.Token || cfg.Proxy != a.cfg.Proxy {
+		t.Fatal("管理员配置回显或缓存策略错误")
+	}
+	if state := get("state", "admin"); state.Code != 200 || strings.Contains(state.Body.String(), "private-") {
+		t.Fatal("实时状态泄露配置")
+	}
+}

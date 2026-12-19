@@ -34,9 +34,41 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   }
   await page.setViewportSize({ width: 1366, height: 864 });
   await nav("系统设置");
+  const proxy = page.getByLabel(/SOCKS5 代理/);
+  const address = "socks5://127.0.0.1:10808";
+  const hash = page.getByLabel("API Hash", { exact: true });
+  const token = page.getByLabel("Bot Token", { exact: true });
+  await expect(hash).toHaveJSProperty("type", "password");
+  await expect(token).toHaveJSProperty("type", "password");
+  await hash.fill("test-value");
+  await button("显示 API Hash").click();
+  await expect(hash).toHaveJSProperty("type", "text");
+  await expect(hash).toHaveValue("test-value");
+  await expect(token).toHaveJSProperty("type", "password");
+  await button("隐藏 API Hash").click();
+  await expect(hash).toHaveJSProperty("type", "password");
+  await hash.fill("");
+  await button("显示 Bot Token").click();
+  await expect(token).toHaveJSProperty("type", "text");
+  await proxy.fill(address);
   await page.getByLabel("分组保存").selectOption("off");
   await button("保存设置").click();
   await expect(page.getByText("配置已保存")).toBeVisible();
+  await page.reload();
+  await expect(proxy).toHaveValue(address);
+  await expect(proxy).toHaveJSProperty("type", "text");
+  await expect(token).toHaveJSProperty("type", "password");
+  await page.getByTitle("退出登录").click();
+  await page.getByLabel("管理员密码").fill("secure-test-password");
+  await button("登录").click();
+  await expect(proxy).toHaveValue(address);
+  await proxy.fill("");
+  const saved = page.waitForResponse((res) =>
+    res.url().endsWith("/settings") && res.request().method() === "PUT",
+  );
+  await button("保存设置").click();
+  expect((await saved).ok()).toBeTruthy();
+  await expect(proxy).toHaveValue("");
   await nav("存储管理");
   await button("添加存储目录").click();
   await page.getByLabel("存储名称").fill("收藏");

@@ -460,6 +460,13 @@ func (a *App) handler(assets fs.FS) http.Handler {
 				}
 				reply(w, effective)
 			})
+			// 只有进入系统设置时才读取完整配置，实时状态继续使用脱敏快照。
+			p.Get("/settings", func(w http.ResponseWriter, r *http.Request) {
+				a.mu.Lock()
+				cfg := a.cfg
+				a.mu.Unlock()
+				reply(w, cfg)
+			})
 			p.Put("/settings", func(w http.ResponseWriter, r *http.Request) {
 				var c config.Config
 				if !read(w, r, &c) {

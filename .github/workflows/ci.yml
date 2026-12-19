@@ -10,22 +10,28 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
-  test:
+  checks:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      backend: ${{ steps.changes.outputs.backend }}
+      integration: ${{ steps.changes.outputs.integration }}
+      image: ${{ steps.changes.outputs.image }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          fetch-depth: 0
+      - name: 选择检查任务
+        id: changes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/ci.py changes
       - name: 检查部署配置与文档链接
         run: |
           docker compose config -q
@@ -33,9 +39,44 @@ jobs:
           python3 .github/scripts/check-links.py
           bash -n .github/scripts/release.sh
           bash -n .github/scripts/smoke.sh
-      - run: make build
-      - run: make vet
+          python3 -m unittest discover -s .github/scripts
+
+  backend:
+    needs: checks
+    if: needs.checks.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: go vet -race ./...
       - run: make test
+
+  integration:
+    needs: checks
+    if: needs.checks.outputs.integration == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # 使用不同的依赖文件组合，隔离普通编译和竞态检测的缓存键。
+          cache-dependency-path: |
+            go.mod
+            go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: make build
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
       - run: npx playwright install --with-deps chromium
         working-directory: web
       - run: make e2e
@@ -49,8 +90,8 @@ jobs:
           if-no-files-found: ignore
 
   image:
-    # 手动发布时由发布任务构建并检查带版本号的镜像。
-    if: github.event_name != 'workflow_dispatch'
+    needs: checks
+    if: needs.checks.outputs.image == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

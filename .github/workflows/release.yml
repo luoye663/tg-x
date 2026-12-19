@@ -1,4 +1,5 @@
 name: Release
+run-name: Release ${{ inputs.version }}
 on:
   workflow_dispatch:
     inputs:
@@ -16,6 +17,11 @@ concurrency:
 
 jobs:
   validate:
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      reuse: ${{ steps.ci.outputs.reuse }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,13 +29,28 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: bash .github/scripts/release.sh validate
+      - name: 核对同一提交的 main CI
+        id: ci
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/ci.py reuse
 
   ci:
     needs: validate
+    if: needs.validate.outputs.reuse != 'true'
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci.yml
 
   publish:
-    needs: ci
+    name: 发布 ${{ inputs.version }}
+    needs: [validate, ci]
+    # 仅在确认复用或补跑成功时发布，校验失败和取消都不能放行。
+    if: >-
+      !cancelled() && needs.validate.result == 'success' &&
+      (needs.ci.result == 'success' ||
+       (needs.validate.outputs.reuse == 'true' && needs.ci.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write

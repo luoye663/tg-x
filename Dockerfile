@@ -12,9 +12,11 @@ RUN go mod download
 COPY *.go ./
 COPY internal/ ./internal/
 COPY --from=ui /src/dist ./web/dist
+# 将测试和编译缓存保存在中间层，修改版本号时复用已验证的依赖和源码。
+RUN test "$(go env GOARCH)" = amd64 && go test -trimpath ./...
 ARG VERSION=dev
 ARG REVISION=unknown
-RUN --mount=type=cache,target=/root/.cache/go-build test "$(go env GOARCH)" = amd64 && go test -trimpath ./... && go build -trimpath -ldflags="-s -w -X tg-x/internal/app.version=${VERSION} -X tg-x/internal/app.revision=${REVISION}" -o /tg-x .
+RUN go build -trimpath -ldflags="-s -w -X tg-x/internal/app.version=${VERSION} -X tg-x/internal/app.revision=${REVISION}" -o /tg-x .
 
 FROM rclone/rclone:1.73.2 AS rclone
 FROM python:3.12-slim-bookworm

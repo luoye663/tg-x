@@ -173,7 +173,10 @@ func (a *App) downloadRemote(ctx context.Context, j *Task, d *remoteDisk, media 
 		tmp := path.Join(workdir(j.ID), strconv.Itoa(i)+".part")
 		err := a.transferRemote(ctx, j, i, &it, d, dir, tmp, bridge, media, c, auth)
 		if errors.Is(err, needsLogin) && auth == nil {
-			s, e := a.openX(ctx, j.User)
+			s, e := a.taskX(ctx, j)
+			if errors.Is(e, askX) {
+				return e
+			}
 			if e != nil {
 				err = e
 			} else {

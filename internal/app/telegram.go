@@ -83,9 +83,14 @@ func (a *App) message(b *Bot, ev event) {
 		send("文件命名", buttons{{{"原名优先", "/pref file original"}, {"说明优先", "/pref file caption"}, {"来源编号", "/pref file source"}}})
 	case "/foldermode":
 		send("目录命名", buttons{{{"说明优先", "/pref folder caption"}, {"日期加说明", "/pref folder date"}, {"来源编号", "/pref folder source"}}})
+	case "/xmode":
+		send("公开解析提示帖子不可用或需要登录时，是否使用本人绑定的 X 账号？网络错误和限流不会使用账号。", buttons{
+			{{"每次询问", "/pref x ask"}, {"自动使用", "/pref x auto"}, {"从不使用", "/pref x never"}},
+			{{"返回个人设置", "/settings"}},
+		})
 	case "/xstatus":
 		status := a.xStatus(ev.User)
-		send("X 登录状态 · "+status.Status+"\n仅在明确需要登录时使用本人账号，文件保存到当前目录。请联系管理员在网页中更新凭证。", menu)
+		send("X 登录状态 · "+status.Status+"\n通过 /settings 选择何时使用账号。请联系管理员在网页中更新凭证。", menu)
 	case "/files":
 		page := 0
 		if len(fields) == 3 {
@@ -121,7 +126,7 @@ func (a *App) message(b *Bot, ev event) {
 		send("选择默认存储目录，已提交任务不受影响。", keys)
 	case "/start", "/menu", "/help":
 		send("TG-X · 当前目录 "+u.Default+"\n\n发送或转发文件、相册，或粘贴一条 X 帖子链接即可保存。\n/settings 个人设置\n/storage 切换目录\n/tasks 下载任务\n/history 下载记录", menu)
-	case "/skip", "/copy", "/fill", "/retry", "/cancel", "/force", "/history", "/tasks", "/detail":
+	case "/xuse", "/skip", "/copy", "/fill", "/retry", "/cancel", "/force", "/history", "/tasks", "/detail":
 		if id > 0 && cmd != "/detail" && cmd != "/tasks" && cmd != "/history" {
 			if err := a.action(id, ev.User, cmd[1:]); err != nil {
 				send(err.Error(), nil)
@@ -163,7 +168,7 @@ func (a *App) message(b *Bot, ev event) {
 	}
 }
 
-var states = map[string]string{"naming": "等待命名", "uploading": "远程传输中", "verifying": "校验中", "existing": "已存在", "missing": "缺失", "decision": "发现重复文件，等待选择", "skipped": "已跳过", "queued": "等待下载", "resolving": "解析中", "downloading": "正在下载", "processing": "处理中", "waiting": "等待重试", "completed": "下载完成", "partial": "部分成功", "cancelled": "已取消", "cancelling": "取消中", "failed": "下载失败"}
+var states = map[string]string{"xconfirm": "等待确认使用 X 账号", "naming": "等待命名", "uploading": "远程传输中", "verifying": "校验中", "existing": "已存在", "missing": "缺失", "decision": "发现重复文件，等待选择", "skipped": "已跳过", "queued": "等待下载", "resolving": "解析中", "downloading": "正在下载", "processing": "处理中", "waiting": "等待重试", "completed": "下载完成", "partial": "部分成功", "cancelled": "已取消", "cancelling": "取消中", "failed": "下载失败"}
 
 func size(n int64) string {
 	v := float64(n)
@@ -220,6 +225,9 @@ func progress(j *Task) string {
 	}
 	got, total, count := j.totals()
 	text := fmt.Sprintf("#%d · %s\n📁 %s", j.ID, states[j.State], j.displayDir())
+	if j.State == "xconfirm" {
+		return text + "\n" + j.Link + "\n公开访问未能获取媒体。是否使用你绑定的 X 账号重试？仅本任务有效，24 小时未选择将取消。共享目录中的文件对其他使用者可见。"
+	}
 	if delay := j.Next - now(); j.State == "waiting" && delay > 0 {
 		text += fmt.Sprintf("\n%d 秒后重试", delay)
 	}
@@ -308,6 +316,9 @@ func taskKeys(j *Task) buttons {
 		return j.promptKeys()
 	}
 	id := strconv.FormatInt(j.ID, 10)
+	if j.State == "xconfirm" {
+		return buttons{{{"使用我的 X 账号重试", "/xuse " + id}, {"取消", "/cancel " + id}}}
+	}
 	detail := [2]string{"文件详情", "/files " + id + " 0"}
 	if j.State == "decision" && j.Conflict != nil {
 		keys := buttons{{{"跳过下载", "/skip " + id}, {"另存一份", "/copy " + id}}}
@@ -339,6 +350,12 @@ func (a *App) personal(id int64, args []string) (string, buttons) {
 		switch args[0] {
 		case "reset":
 			p = config.Preferences{}
+			u.XAccess = ""
+		case "x":
+			if len(args) != 2 || args[1] != "ask" && args[1] != "auto" && args[1] != "never" {
+				return "设置无效", nil
+			}
+			u.XAccess = args[1]
 		case "group", "file", "folder", "ask":
 			if len(args) != 2 {
 				return "设置无效", nil
@@ -356,7 +373,8 @@ func (a *App) personal(id int64, args []string) (string, buttons) {
 		default:
 			return "设置无效", nil
 		}
-		if err := a.setPreferences(id, p); err != nil {
+		u.Prefs = p
+		if err := a.savePersonal(u); err != nil {
 			return "设置保存失败", nil
 		}
 		c = a.cfg
@@ -368,13 +386,14 @@ func (a *App) personal(id int64, args []string) (string, buttons) {
 	}
 	names := map[string]string{"original": "原名优先", "caption": "说明优先", "source": "来源编号", "date": "日期加说明"}
 	status := a.xStatus(id)
-	text := fmt.Sprintf("个人设置\n存储目录 · %s\n分组保存 · %s\n文件命名 · %s\n目录命名 · %s\nX 登录状态 · %s\n设置仅影响新任务。", u.Default, group, names[p.File], names[p.Folder], status.Status)
+	mode := map[string]string{"": "每次询问", "ask": "每次询问", "auto": "自动使用", "never": "从不使用"}[u.XAccess]
+	text := fmt.Sprintf("个人设置\n存储目录 · %s\n分组保存 · %s\n文件命名 · %s\n目录命名 · %s\nX 登录状态 · %s\n归档设置仅影响新任务。", u.Default, group, names[p.File], names[p.Folder], status.Status)
 	askLabel, askValue := "有说明时询问", "auto"
 	if p.Ask != "ask" {
 		askLabel = "默认命名"
 		askValue = "ask"
 	}
-	return text, buttons{{{"下载前 · " + askLabel, "/pref ask " + askValue}}, {{"存储目录", "/storage"}, {"切换分组保存", "/pref group " + other}}, {{"文件命名", "/filemode"}, {"目录命名", "/foldermode"}}, {{"X 账号状态", "/xstatus"}}, {{"恢复默认设置", "/pref reset"}, {"返回", "/menu"}}}
+	return text, buttons{{{"使用 X 账号 · " + mode, "/xmode"}}, {{"下载前 · " + askLabel, "/pref ask " + askValue}}, {{"存储目录", "/storage"}, {"切换分组保存", "/pref group " + other}}, {{"文件命名", "/filemode"}, {"目录命名", "/foldermode"}}, {{"X 账号状态", "/xstatus"}}, {{"恢复默认设置", "/pref reset"}, {"返回", "/menu"}}}
 }
 
 func (a *App) notify(j *Task, force bool) {

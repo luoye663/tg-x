@@ -3,6 +3,7 @@ package config
 import "slices"
 
 type User struct {
+	XAccess       string
 	Prefs         Preferences
 	ID            int64
 	Name, Default string

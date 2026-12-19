@@ -36,7 +36,7 @@ type Task struct {
 	Items                                      []transfer.Item
 	Current, Attempts                          int
 	Bytes, Speed                               int64
-	Force                                      bool
+	Force, XApproved                           bool
 	Notify, Input, Group                       int64
 }
 
@@ -127,7 +127,7 @@ func (a *App) loadTasks() error {
 			a.root.RemoveAll(workdir(j.ID))
 			j.State = "cancelled"
 			j.Finished = now()
-		} else if !j.done() && j.State != "decision" && j.State != "naming" {
+		} else if !j.done() && j.State != "decision" && j.State != "naming" && j.State != "xconfirm" {
 			j.State = "queued"
 			j.Speed = 0
 			j.Bytes = 0
@@ -236,6 +236,20 @@ func (a *App) action(id, owner int64, action string) error {
 	next.Items = slices.Clone(j.Items)
 	j = &next
 	switch action {
+	case "xuse":
+		if owner == 0 || j.State != "xconfirm" || j.Next <= now() {
+			return errors.New("账号选择已处理或过期")
+		}
+		if !a.allowed(j) {
+			return revoked
+		}
+		u, _ := a.cfg.User(j.User)
+		if u.XAccess == "never" {
+			return errors.New("已选择从不使用 X 账号，请先在 /settings 修改")
+		}
+		j.XApproved = true
+		j.State = "queued"
+		j.Next = 0
 	case "skip", "copy", "fill":
 		if e := a.decide(j, action); e != nil {
 			return e
@@ -272,6 +286,7 @@ func (a *App) action(id, owner int64, action string) error {
 			}
 		}
 		j.State = "queued"
+		j.XApproved = false
 		j.Attempts = 0
 		j.Next = 0
 		j.Started = 0
@@ -340,7 +355,7 @@ func (a *App) snapshot() M {
 			failed++
 		case "queued", "waiting":
 			queued++
-		case "decision", "naming":
+		case "decision", "naming", "xconfirm":
 			decisions++
 		case "cancelled", "skipped":
 		default:
@@ -504,6 +519,11 @@ func (a *App) scheduler(ctx context.Context) {
 						j.State = "queued"
 					case j.State == "cancelling":
 						j.State = "cancelled"
+					case errors.Is(e, askX):
+						j.State = "xconfirm"
+						j.Started = 0
+						j.Attempts--
+						j.Next = now() + 86400
 					case errors.Is(e, errName):
 						j.State = "naming"
 						j.Started = 0
@@ -593,9 +613,14 @@ func (a *App) download(ctx context.Context, j *Task, c config.Config) error {
 	}()
 	if j.Source == "X" {
 		var err error
-		media, err = resolve(ctx, j.Link, c.Proxy, nil)
-		if errors.Is(err, needsLogin) {
-			auth, err = a.openX(ctx, j.User)
+		// 首次解析失败后本人已确认，可直接登录解析。已有媒体清单时仍从公开路径核对顺序。
+		if !j.XApproved || len(j.Items) != 0 {
+			media, err = resolve(ctx, j.Link, c.Proxy, nil)
+		} else {
+			err = needsLogin
+		}
+		if errors.Is(err, needsLogin) || errors.Is(err, unavailableX) {
+			auth, err = a.taskX(ctx, j)
 			if err != nil {
 				return err
 			}
@@ -713,7 +738,10 @@ func (a *App) download(ctx context.Context, j *Task, c config.Config) error {
 			a.markX(auth, "登录已失效")
 		}
 		if errors.Is(e, needsLogin) && auth == nil {
-			auth, e = a.openX(ctx, j.User)
+			auth, e = a.taskX(ctx, j)
+			if errors.Is(e, askX) {
+				return e
+			}
 			if e == nil {
 				ctx = auth.ctx
 				retry, halt := context.WithCancel(ctx)

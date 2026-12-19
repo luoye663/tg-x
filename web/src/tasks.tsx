@@ -37,6 +37,7 @@ export const labels: Record<string, string> = {
   queued: "等待下载",
   decision: "等待选择",
   naming: "等待命名",
+  xconfirm: "等待本人确认 X 账号",
   uploading: "远程传输",
   verifying: "远程校验",
   skipped: "已跳过",
@@ -267,7 +268,7 @@ export function TaskTable({ jobs }: { jobs: Task[] }) {
                         <span>{t.Speed ? bytes(t.Speed) + "/s" : ""}</span>
                       </div>
                       {!t.Finished &&
-                        !["decision", "naming"].includes(t.State) && (
+                        !["decision", "naming", "xconfirm"].includes(t.State) && (
                           <progress
                             className="mt-2"
                             value={total ? got : undefined}
@@ -340,6 +341,9 @@ export function TaskTable({ jobs }: { jobs: Task[] }) {
             )}
             {j.State === "waiting" && j.Next > 0 && (
               <p>下次重试 · {date(j.Next)}</p>
+            )}
+            {j.State === "xconfirm" && (
+              <p>请任务本人在 Telegram 确认是否使用 X 账号，{date(j.Next)} 前未确认将自动取消。</p>
             )}
             {j.Link && <p className="break-all text-primary">{j.Link}</p>}
             {j.Error && <p className="text-red-500">{j.Error}</p>}
@@ -483,7 +487,7 @@ export function Tasks({ s, history }: { s: State; history: boolean }) {
         title={history ? "下载记录" : "下载任务"}
         note={
           !history && s.decisions > 0
-            ? s.decisions + " 个任务等待命名或处理重复文件。"
+            ? s.decisions + " 个任务等待用户选择。"
             : history
               ? "查看已结束的任务与每个文件的保存结果。"
               : "查看队列、实时进度和重试状态。"

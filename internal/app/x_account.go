@@ -211,16 +211,37 @@ func (a *App) bindX(user int64, data []byte) error {
 	return err
 }
 
+// 解析和本地、远程下载统一在读取凭证前检查用户选择。确认仅适用于当前任务。
+func (a *App) taskX(ctx context.Context, j *Task) (*xSession, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	u, ok := a.cfg.User(j.User)
+	if !ok {
+		return nil, revoked
+	}
+	if u.XAccess == "never" {
+		return nil, fmt.Errorf("%w，此帖无法公开访问。你已选择从不使用 X 账号，可在 /settings 修改", transfer.ErrPermanent)
+	}
+	if u.XAccess != "auto" && !j.XApproved && a.xStatus(j.User).Bound {
+		return nil, askX
+	}
+	return a.openXLocked(ctx, j.User)
+}
+
 func (a *App) openX(ctx context.Context, user int64) (*xSession, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.openXLocked(ctx, user)
+}
+
+func (a *App) openXLocked(ctx context.Context, user int64) (*xSession, error) {
 	if _, ok := a.cfg.User(user); !ok {
 		return nil, revoked
 	}
 	var data []byte
 	err := a.db.QueryRow("SELECT secret FROM x_accounts WHERE user=?", user).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("%w，此帖需要登录，请管理员为你导入 X Cookies 后重试", transfer.ErrPermanent)
+		return nil, fmt.Errorf("%w，此帖无法公开访问，请管理员为你导入 X Cookie 后重试", transfer.ErrPermanent)
 	}
 	if err != nil {
 		return nil, errors.New("读取 X 账号失败")

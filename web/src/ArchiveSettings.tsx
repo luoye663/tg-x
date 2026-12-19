@@ -183,8 +183,7 @@ export function XAccount({ id, proxy }: { id: number; proxy: string }) {
           最近验证 · {data?.Checked ? date(data.Checked) : "暂无记录"}
         </small>
         <p className="mt-3">
-          仅在公开访问明确要求登录时使用此用户的 X
-          账号。媒体保存到当前选择的目录，共享该目录的人也能看到。
+          公开访问不可用时，默认在 Telegram 询问本人是否使用 X 账号，可在 /settings 修改。共享保存目录的人也能看到媒体。
         </p>
       </div>
       <div className="flex gap-2">

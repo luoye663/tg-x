@@ -313,6 +313,10 @@ exit 5
 	id, err := a.create(1, "https://x.com/i/status/42", nil, false)
 	must(t, err)
 	j := a.jobs[id]
+	if e := a.download(t.Context(), j, cfg); !errors.Is(e, askX) {
+		t.Fatal("默认应先询问本人", e)
+	}
+	a.personal(1, []string{"x", "auto"})
 	must(t, a.download(t.Context(), j, cfg))
 	if len(j.Items) != 1 || j.Items[0].Size != 5 || j.Title != "登录可见" || j.Dir != "media/a" {
 		t.Fatal(j)
@@ -431,5 +435,112 @@ func TestProxyProbe(t *testing.T) {
 		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 			t.Fatal(code, err)
 		}
+	}
+}
+
+// 公开查询返回空 Tombstone 时，两个工具报告不同错误，只有任务本人的确认才能继续。
+func TestXConfirmUnavailable(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	a.cfg.Proxy = "socks5://127.0.0.1:0"
+	a.cfg.RetryCount = 0
+	must(t, a.bindX(1, cookieFixture("owner")))
+	tools := t.TempDir()
+	must(t, os.WriteFile(path.Join(tools, "gallery-dl"), []byte(`#!/bin/sh
+if [ "$1" != --cookies ]; then
+ echo "[[-1,{\"error\":\"AbortExtraction\",\"message\":\"'Unavailable'\"}]]"
+ exit 1
+fi
+grep -q owner "$2" || exit 3
+echo '[[3,"https://video.twimg.com/demo.mp4",{"tweet_id":42}]]'
+`), 0700))
+	must(t, os.WriteFile(path.Join(tools, "yt-dlp"), []byte(`#!/bin/sh
+if [ "$1" != --cookies ]; then
+ echo "ERROR: [twitter] 42: No video could be found in this tweet" >&2
+ exit 1
+fi
+while [ "$#" -gt 0 ]; do
+ if [ "$1" = -o ]; then printf media > "$2";exit 0;fi
+ shift
+done
+exit 1
+`), 0700))
+	t.Setenv("PATH", tools+":"+os.Getenv("PATH"))
+	b := &Bot{out: make(chan notice, 32)}
+	a.bridge = b
+	a.message(b, event{User: 1, Text: "https://x.com/i/status/42"})
+	ctx, cancel := context.WithCancel(t.Context())
+	a.wg.Go(func() { a.scheduler(ctx) })
+	defer func() { cancel(); a.wg.Wait() }()
+	timeout := time.After(6 * time.Second)
+	for {
+		select {
+		case n := <-b.out:
+			if strings.Contains(n.text, "等待确认使用 X 账号") {
+				if n.keys[0][0][1] != "/xuse 1" || a.action(1, 2, "xuse") == nil || a.action(1, 0, "xuse") == nil {
+					t.Fatal(n.keys)
+				}
+				a.message(b, event{User: 1, Text: n.keys[0][0][1]})
+				if a.action(1, 1, "xuse") == nil {
+					t.Fatal("重复确认")
+				}
+			}
+			if strings.Contains(n.text, "下载完成") {
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				if j := a.jobs[1]; j.Attempts != 1 || len(j.Items) != 1 || j.Items[0].Size != 5 {
+					t.Fatal(j)
+				}
+				return
+			}
+		case <-timeout:
+			t.Fatal("未完成本人确认及下载")
+		}
+	}
+}
+
+func TestXAccessPreference(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	must(t, a.bindX(1, cookieFixture("test")))
+	a.personal(1, []string{"x", "never"})
+	cfg := a.cfg
+	cfg.Users = append([]config.User(nil), cfg.Users...)
+	cfg.Users[0].XAccess = "auto"
+	must(t, a.configure(cfg))
+	j := &Task{User: 1, XApproved: true}
+	if _, e := a.taskX(t.Context(), j); !errors.Is(e, transfer.ErrPermanent) {
+		t.Fatal("从不使用应优先于旧授权", e)
+	}
+	a.personal(1, []string{"reset"})
+	j.XApproved = false
+	if _, e := a.taskX(t.Context(), j); !errors.Is(e, askX) {
+		t.Fatal("重置后应恢复询问", e)
+	}
+}
+
+func TestXConfirmationRestartAndExpiry(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	id, err := a.create(1, "https://x.com/i/status/42", nil, false)
+	must(t, err)
+	j := a.jobs[id]
+	j.State = "xconfirm"
+	j.Next = now() + 86400
+	must(t, a.persist(j))
+	b, err := openApp(a.data, a.root.Name())
+	must(t, err)
+	defer b.close()
+	j = b.jobs[id]
+	if j.State != "xconfirm" || b.pick() != nil || j.XApproved {
+		t.Fatal(j)
+	}
+	j.Next = now() - 1
+	if b.action(id, 1, "xuse") == nil {
+		t.Fatal("过期后不能确认")
+	}
+	b.expireDecisions()
+	if j.State != "cancelled" || j.XApproved {
+		t.Fatal(j)
 	}
 }

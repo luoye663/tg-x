@@ -17,14 +17,23 @@ import (
 
 // 调用方持有 mu。复制用户切片后保存，已有配置快照不会被就地修改。
 func (a *App) setPreferences(id int64, p config.Preferences) error {
-	if !p.Valid() {
+	u, ok := a.cfg.User(id)
+	if !ok {
+		return revoked
+	}
+	u.Prefs = p
+	return a.savePersonal(u)
+}
+
+func (a *App) savePersonal(u config.User) error {
+	if !u.Prefs.Valid() {
 		return errors.New("设置无效")
 	}
 	c := a.cfg
 	c.Users = slices.Clone(c.Users)
 	for i := range c.Users {
-		if c.Users[i].ID == id {
-			c.Users[i].Prefs = p
+		if c.Users[i].ID == u.ID {
+			c.Users[i] = u
 			return a.save(c)
 		}
 	}
@@ -349,7 +358,9 @@ func (a *App) expireDecisions() {
 			}
 			continue
 		}
-		if j.State != "decision" || j.Conflict == nil || now() < j.Conflict.Expires {
+		expiredX := j.State == "xconfirm" && now() >= j.Next
+		expiredConflict := j.State == "decision" && j.Conflict != nil && now() >= j.Conflict.Expires
+		if !expiredX && !expiredConflict {
 			continue
 		}
 		next := *j

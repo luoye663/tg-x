@@ -268,7 +268,11 @@ func (a *App) configure(c config.Config) error {
 		seen[s.Name] = true
 	}
 	ids := map[int64]bool{}
-	for _, u := range c.Users {
+	// 使用登录态的授权只能由 Telegram 用户本人更改，管理员编辑白名单时保留其选择。
+	c.Users = slices.Clone(c.Users)
+	for i, u := range c.Users {
+		prev, _ := a.cfg.User(u.ID)
+		c.Users[i].XAccess = prev.XAccess
 		if !u.Prefs.Valid() {
 			return errors.New("用户归档规则无效")
 		}

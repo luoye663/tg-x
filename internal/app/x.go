@@ -35,6 +35,8 @@ var (
 	deniedX        = fmt.Errorf("%w，当前 X 账号没有查看该帖的权限", transfer.ErrPermanent)
 	deletedX       = fmt.Errorf("%w，帖子已删除", transfer.ErrPermanent)
 	rateX          = errors.New("X 请求限流，请稍后重试")
+	askX           = errors.New("等待本人确认使用 X 账号")
+	unavailableX   = errors.New("X 未公开此帖的媒体")
 	unknownX       = errors.New("无法解析 X 媒体，请检查链接或网络")
 )
 
@@ -112,7 +114,8 @@ func resolve(ctx context.Context, link, proxy string, s *xSession) ([]xmedia.Med
 	if items := xmedia.ParseGallery(data, link); len(items) > 0 {
 		return items, nil
 	}
-	galleryErr := xFailure(diag+" "+xmedia.GalleryFailure(data), s != nil)
+	galleryFailure := xmedia.GalleryFailure(data)
+	galleryErr := xFailure(diag+" "+galleryFailure, s != nil)
 	args = append(xmedia.ProxyArgs(proxy), "--ignore-config", "--no-cache-dir", "--dump-single-json", "--skip-download", link)
 	data, diag, e := runX(ctx, s, "", "yt-dlp", args)
 	if ctx.Err() != nil {
@@ -133,6 +136,14 @@ func resolve(ctx context.Context, link, proxy string, s *xSession) ([]xmedia.Med
 		}
 		if errors.Is(e, exec.ErrNotFound) {
 			return nil, fmt.Errorf("%w，缺少 yt-dlp", transfer.ErrPermanent)
+		}
+		// X 对部分未登录请求仅返回空的 TweetTombstone，两个下载器分别报
+		// Unavailable 和没有视频。只有这组明确结果才能触发账号选择，网络错误继续走重试。
+		if strings.Contains(galleryFailure, "'Unavailable'") && strings.Contains(diag, "No video could be found in this tweet") {
+			if s == nil {
+				return nil, unavailableX
+			}
+			return nil, fmt.Errorf("%w，当前账号无法查看此帖或帖子没有可下载的媒体", transfer.ErrPermanent)
 		}
 		return nil, unknownX
 	}

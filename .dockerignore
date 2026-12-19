@@ -7,4 +7,5 @@ web/playwright-report
 !go.mod
 !go.sum
 !*.go
+!internal
 !requirements.txt

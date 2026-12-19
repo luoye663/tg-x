@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -19,6 +19,10 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"tg-x/internal/fileutil"
+	"tg-x/internal/transfer"
+	"tg-x/internal/xmedia"
 )
 
 type accountStatus struct {
@@ -81,7 +85,7 @@ func (a *App) initVault() error {
 		return err
 	}
 	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
-		return invalid
+		return fileutil.ErrInvalidPath
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -166,7 +170,7 @@ func (a *App) revokeX(user int64) {
 func (a *App) bindX(user int64, data []byte) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, ok := a.cfg.user(user); !ok {
+	if _, ok := a.cfg.User(user); !ok {
 		return revoked
 	}
 	var err error
@@ -190,20 +194,20 @@ func (a *App) bindX(user int64, data []byte) error {
 func (a *App) openX(ctx context.Context, user int64) (*xSession, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, ok := a.cfg.user(user); !ok {
+	if _, ok := a.cfg.User(user); !ok {
 		return nil, revoked
 	}
 	var data []byte
 	err := a.db.QueryRow("SELECT secret FROM x_accounts WHERE user=?", user).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("%w，此帖需要登录，请管理员为你导入 X Cookies 后重试", permanent)
+		return nil, fmt.Errorf("%w，此帖需要登录，请管理员为你导入 X Cookies 后重试", transfer.ErrPermanent)
 	}
 	if err != nil {
 		return nil, errors.New("读取 X 账号失败")
 	}
 	cookies, err := a.vault.Open(nil, nil, data, aad(user))
 	if err != nil {
-		return nil, fmt.Errorf("%w，X 凭证解密失败，请重新绑定", permanent)
+		return nil, fmt.Errorf("%w，X 凭证解密失败，请重新绑定", transfer.ErrPermanent)
 	}
 	dir, err := os.MkdirTemp(filepath.Join(a.data, "x-work"), "job-")
 	if err != nil {
@@ -245,7 +249,7 @@ func (s *xSession) verify(proxy string) string {
 	if e != nil {
 		return "验证工具不可用"
 	}
-	client, e := xClient(proxy)
+	client, e := xmedia.Client(proxy)
 	if e != nil {
 		return "代理不可用"
 	}

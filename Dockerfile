@@ -10,6 +10,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
+COPY internal/ ./internal/
 COPY --from=ui /src/dist ./web/dist
 RUN --mount=type=cache,target=/root/.cache/go-build test "$(go env GOARCH)" = amd64 && go test -trimpath ./... && go build -trimpath -ldflags="-s -w" -o /tg-x .
 

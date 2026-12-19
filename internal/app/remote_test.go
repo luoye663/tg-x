@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"tg-x/internal/config"
+	"tg-x/internal/transfer"
 )
 
 func TestRemoteProtocols(t *testing.T) {
@@ -19,7 +22,7 @@ func TestRemoteProtocols(t *testing.T) {
 		t.Skip("需要隔离的 SMB、WebDAV 和 FTP 测试服务")
 	}
 	port, _ := strconv.Atoi(os.Getenv("TGX_TEST_SMB_PORT"))
-	for _, s := range []Storage{
+	for _, s := range []config.Storage{
 		{Type: "webdav", URL: "http://127.0.0.1:29178/"},
 		{Type: "ftp", Host: "127.0.0.1", Port: 29179},
 		{Type: "smb", Host: "127.0.0.1", Share: "media", Port: port},
@@ -67,7 +70,7 @@ func TestRemoteProtocols(t *testing.T) {
 			must(t, a.db.QueryRow("SELECT id FROM trash WHERE store=?", id).Scan(&key))
 			must(t, a.fileAction(ctx, "", operation{Action: "purge", Path: key}))
 			c := a.cfg
-			c.Users = []User{{ID: 1, Allowed: []string{s.Name}, Default: s.Name}}
+			c.Users = []config.User{{ID: 1, Allowed: []string{s.Name}, Default: s.Name}}
 			must(t, a.configure(c))
 			testStream(t, a, r)
 			secret := encode(a.snapshot())
@@ -109,7 +112,7 @@ func TestRemoteProtocols(t *testing.T) {
 
 func testStream(t *testing.T, a *App, d *remoteDisk) {
 	const size = 3 << 20
-	a.bridge = &Bot{out: make(chan notice, 10), stream: func(ctx context.Context, user int64, it Item, out io.Writer) error {
+	a.bridge = &Bot{out: make(chan notice, 10), stream: func(ctx context.Context, user int64, it transfer.Item, out io.Writer) error {
 		chunk := make([]byte, 64<<10)
 		for range size / len(chunk) {
 			if _, e := out.Write(chunk); e != nil {
@@ -118,7 +121,7 @@ func testStream(t *testing.T, a *App, d *remoteDisk) {
 		}
 		return nil
 	}}
-	items := []Item{{Message: 1, Name: "clip.mp4", Key: "doc:1", Size: size}, {Message: 2, Name: "clip.mp4", Key: "doc:2", Size: size}}
+	items := []transfer.Item{{Message: 1, Name: "clip.mp4", Key: "doc:1", Size: size}, {Message: 2, Name: "clip.mp4", Key: "doc:2", Size: size}}
 	id, err := a.create(1, "", items, false)
 	must(t, err)
 	j := a.jobs[id]
@@ -132,11 +135,11 @@ func testStream(t *testing.T, a *App, d *remoteDisk) {
 	j.State = "completed"
 	must(t, a.persist(j))
 	original := a.bridge.stream
-	a.bridge.stream = func(_ context.Context, _ int64, _ Item, out io.Writer) error {
+	a.bridge.stream = func(_ context.Context, _ int64, _ transfer.Item, out io.Writer) error {
 		_, _ = out.Write([]byte("partial"))
 		return errors.New("网络中断")
 	}
-	interrupted, e := a.create(1, "", []Item{{Name: "interrupted.mp4", Key: "doc:broken", Size: size}}, false)
+	interrupted, e := a.create(1, "", []transfer.Item{{Name: "interrupted.mp4", Key: "doc:broken", Size: size}}, false)
 	must(t, e)
 	failed := a.jobs[interrupted]
 	if a.download(t.Context(), failed, a.cfg) == nil {

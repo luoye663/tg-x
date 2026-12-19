@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -12,15 +12,19 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"tg-x/internal/config"
+	"tg-x/internal/transfer"
+	"tg-x/internal/xmedia"
 )
 
-func sampleAlbum() []Item {
-	return []Item{{Name: "a.jpg", Message: 10, Key: "photo:10", Generated: true, Size: 3, Caption: "https://example.com\n海边日落 🌅 https://t.co/test\n下一行"}, {Name: "movie.mp4", Message: 11, Key: "doc:11", Size: 3}}
+func sampleAlbum() []transfer.Item {
+	return []transfer.Item{{Name: "a.jpg", Message: 10, Key: "photo:10", Generated: true, Size: 3, Caption: "https://example.com\n海边日落 🌅 https://t.co/test\n下一行"}, {Name: "movie.mp4", Message: 11, Key: "doc:11", Size: 3}}
 }
 
 func mockDownloads(a *App) *int {
 	n := 0
-	a.bridge = &Bot{out: make(chan notice, 64), fetch: func(ctx context.Context, _ int64, it Item, tmp string) error {
+	a.bridge = &Bot{out: make(chan notice, 64), fetch: func(ctx context.Context, _ int64, it transfer.Item, tmp string) error {
 		n++
 		return a.root.WriteFile(tmp, []byte("abc"), 0600)
 	}}
@@ -67,11 +71,11 @@ func TestNamesSnapshotAndFallback(t *testing.T) {
 		t.Fatal(next)
 	}
 	a.personal(1, []string{"reset"})
-	if a.cfg.preferences(1) != defaults {
+	if a.cfg.Preferences(1) != config.DefaultPreferences() {
 		t.Fatal("reset did not inherit")
 	}
 	long := strings.Repeat("🌅中", 180)
-	j = &Task{Source: "X", Link: "https://x.com/i/status/42", Policy: Preferences{"on", "caption", "source", "auto"}, Items: []Item{{Name: "X_42_01.mp4", Caption: "../" + long}, {Name: "X_42_02.jpg"}}}
+	j = &Task{Source: "X", Link: "https://x.com/i/status/42", Policy: config.Preferences{Group: "on", File: "caption", Folder: "source", Ask: "auto"}, Items: []transfer.Item{{Name: "X_42_01.mp4", Caption: "../" + long}, {Name: "X_42_02.jpg"}}}
 	j.naming()
 	if !utf8.ValidString(j.Items[0].Name) || len(j.Items[0].Name) > 184 || !strings.HasSuffix(j.Items[0].Name, "_01.mp4") || strings.Contains(j.Items[0].Name, "/") || j.folder() != "X_42" {
 		t.Fatal(j.Items[0].Name, j.folder())
@@ -155,7 +159,7 @@ func TestDuplicateOwnershipStaleAndExpiry(t *testing.T) {
 func TestLegacyTasksStayFlat(t *testing.T) {
 	a := testApp(t)
 	settings(t, a)
-	_, err := a.db.Exec(`INSERT INTO tasks(body) VALUES(?)`, encode(Task{User: 1, State: "queued", Source: "Telegram", Target: Storage{Name: "a", Path: "media/a"}, Items: sampleAlbum()}))
+	_, err := a.db.Exec(`INSERT INTO tasks(body) VALUES(?)`, encode(Task{User: 1, State: "queued", Source: "Telegram", Target: config.Storage{Name: "a", Path: "media/a"}, Items: sampleAlbum()}))
 	must(t, err)
 	must(t, a.loadTasks())
 	mockDownloads(a)
@@ -167,7 +171,7 @@ func TestLegacyTasksStayFlat(t *testing.T) {
 }
 
 func TestProgressGroupAndDetails(t *testing.T) {
-	j := &Task{ID: 20, State: "downloading", Current: 1, Bytes: 20, Items: []Item{{Name: "a.jpg", Size: 10, Path: "a.jpg"}, {Name: "movie.mp4", Size: 90}, {Name: "next.jpg", Size: 100}}}
+	j := &Task{ID: 20, State: "downloading", Current: 1, Bytes: 20, Items: []transfer.Item{{Name: "a.jpg", Size: 10, Path: "a.jpg"}, {Name: "movie.mp4", Size: 90}, {Name: "next.jpg", Size: 100}}}
 	p := progress(j)
 	for _, s := range []string{"15.0%", "22.2%", "✅ 01.", "⬇️ 02.", "⏳ 03."} {
 		if !strings.Contains(p, s) {
@@ -179,7 +183,7 @@ func TestProgressGroupAndDetails(t *testing.T) {
 		t.Fatal("unknown total produced percentage")
 	}
 	for range 20 {
-		j.Items = append(j.Items, Item{Name: strings.Repeat("🌅", 110), Error: strings.Repeat("超时", 130)})
+		j.Items = append(j.Items, transfer.Item{Name: strings.Repeat("🌅", 110), Error: strings.Repeat("超时", 130)})
 	}
 	if len(progress(j)) >= 4096 || len(fileLines(j, 0, 8, true)) >= 4096 {
 		t.Fatal("message too long")
@@ -198,7 +202,7 @@ func cookieFixture(v string) []byte {
 func TestXIsolationRevokeAndCleanup(t *testing.T) {
 	a := testApp(t)
 	settings(t, a)
-	if _, err := a.openX(t.Context(), 1); !errors.Is(err, permanent) {
+	if _, err := a.openX(t.Context(), 1); !errors.Is(err, transfer.ErrPermanent) {
 		t.Fatal(err)
 	}
 	if err := a.bindX(1, []byte("auth_token=bad")); err == nil {
@@ -319,7 +323,7 @@ exit 5
 	must(t, a.bindX(1, nil))
 	id, err = a.create(1, j.Link, nil, false)
 	must(t, err)
-	if err = a.download(t.Context(), a.jobs[id], cfg); !errors.Is(err, permanent) || !strings.Contains(err.Error(), "导入") {
+	if err = a.download(t.Context(), a.jobs[id], cfg); !errors.Is(err, transfer.ErrPermanent) || !strings.Contains(err.Error(), "导入") {
 		t.Fatal(err)
 	}
 }
@@ -344,7 +348,7 @@ func TestXVerificationFallback(t *testing.T) {
 		{403, `{"errors":[{"code":326}]}`, "账号需要在 X 完成验证", 1},
 	} {
 		calls := 0
-		client, err := xClient("")
+		client, err := xmedia.Client("")
 		must(t, err)
 		client.Transport = verificationTransport(func(r *http.Request) (*http.Response, error) {
 			calls++

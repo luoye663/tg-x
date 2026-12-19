@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -6,13 +6,9 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
-	"mime"
 	"net"
 	"net/url"
-	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,11 +16,13 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/dcs"
-	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/telegram/message/unpack"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"golang.org/x/net/proxy"
+
+	"tg-x/internal/config"
+	"tg-x/internal/transfer"
 )
 
 // 会话使用 SQLite 原子替换，避免连接中断时覆盖半个授权密钥文件。
@@ -47,162 +45,10 @@ func (s botSession) StoreSession(ctx context.Context, data []byte) error {
 	return err
 }
 
-type fileRef struct {
-	ID, Hash int64
-	Bytes    []byte
-	Thumb    string
-}
-
-func (f fileRef) location() tg.InputFileLocationClass {
-	if f.Thumb != "" {
-		return &tg.InputPhotoFileLocation{ID: f.ID, AccessHash: f.Hash, FileReference: f.Bytes, ThumbSize: f.Thumb}
-	}
-	return &tg.InputDocumentFileLocation{ID: f.ID, AccessHash: f.Hash, FileReference: f.Bytes}
-}
-
-func attachment(m *tg.Message) (Item, bool) {
-	it := Item{Message: int64(m.ID), Caption: m.Message}
-	switch media := m.Media.(type) {
-	case *tg.MessageMediaDocument:
-		doc, ok := media.Document.(*tg.Document)
-		if !ok {
-			return it, false
-		}
-		it.Ref = &fileRef{ID: doc.ID, Hash: doc.AccessHash, Bytes: doc.FileReference}
-		it.Key = fmt.Sprintf("doc:%d", doc.ID)
-		it.Size = doc.Size
-		for _, attr := range doc.Attributes {
-			if name, ok := attr.(*tg.DocumentAttributeFilename); ok {
-				it.Original = name.FileName
-				it.Name = filename(name.FileName)
-				break
-			}
-		}
-		if it.Name == "" {
-			ext := ".bin"
-			if all, _ := mime.ExtensionsByType(doc.MimeType); len(all) > 0 {
-				ext = all[0]
-			}
-			if doc.MimeType == "video/mp4" {
-				ext = ".mp4"
-			}
-			it.Generated = true
-			it.Name = fmt.Sprintf("telegram_%d%s", doc.ID, ext)
-		}
-	case *tg.MessageMediaPhoto:
-		photo, ok := media.Photo.(*tg.Photo)
-		if !ok {
-			return it, false
-		}
-		// 渐进式照片最后一层才是完整文件，内嵌小图和占位轮廓不能作为下载目标。
-		var thumb string
-		for _, s := range photo.Sizes {
-			var n int
-			var typ string
-			switch v := s.(type) {
-			case *tg.PhotoSize:
-				n = v.Size
-				typ = v.Type
-			case *tg.PhotoSizeProgressive:
-				if len(v.Sizes) > 0 {
-					n = slices.Max(v.Sizes)
-					typ = v.Type
-				}
-			}
-			if int64(n) > it.Size {
-				it.Size = int64(n)
-				thumb = typ
-			}
-		}
-		if thumb == "" {
-			return it, false
-		}
-		it.Ref = &fileRef{ID: photo.ID, Hash: photo.AccessHash, Bytes: photo.FileReference, Thumb: thumb}
-		it.Generated = true
-		it.Name = fmt.Sprintf("photo_%d.jpg", photo.ID)
-		it.Key = fmt.Sprintf("photo:%d", photo.ID)
-	default:
-		return it, false
-	}
-	return it, true
-}
-
-const blockSize = 512 << 10
-
-func refresh(ctx context.Context, client *tg.Client, user int64, it Item) (tg.InputFileLocationClass, error) {
-	response, e := client.MessagesGetMessages(ctx, []tg.InputMessageClass{&tg.InputMessageID{ID: int(it.Message)}})
-	if e != nil {
-		return nil, e
-	}
-	if group, ok := response.AsModified(); ok {
-		for _, m := range group.GetMessages() {
-			msg, ok := m.(*tg.Message)
-			if !ok || msg.ID != int(it.Message) {
-				continue
-			}
-			peer, ok := msg.PeerID.(*tg.PeerUser)
-			if !ok || peer.UserID != user {
-				continue
-			}
-			if fresh, ok := attachment(msg); ok && fresh.Key == it.Key && fresh.Size == it.Size {
-				return fresh.Ref.location(), nil
-			}
-		}
-	}
-	return nil, fmt.Errorf("%w，原消息已失效或附件已变更，请重新发送", permanent)
-}
-
-type telegramDownloader interface {
-	Download(tg.InputFileLocationClass) *downloader.Builder
-	API() *tg.Client
-}
-
-// 顺序写入保证部分文件只含连续数据。断电后从最后一个完整分块恢复。
-func downloadTelegram(ctx context.Context, c telegramDownloader, root *os.Root, user int64, it Item, tmp string) error {
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	offset := st.Size() / blockSize * blockSize
-	if offset >= it.Size {
-		offset = 0
-	}
-	if err = f.Truncate(offset); err != nil {
-		return err
-	}
-	if _, err = f.Seek(offset, 0); err != nil {
-		return err
-	}
-	if err = streamTelegram(ctx, c, user, it, offset, f); err != nil {
-		return err
-	}
-	return f.Sync()
-}
-
-func streamTelegram(ctx context.Context, c telegramDownloader, user int64, it Item, offset int64, out io.Writer) error {
-	var loc tg.InputFileLocationClass
-	if it.Ref != nil {
-		loc = it.Ref.location()
-	} else {
-		var err error
-		loc, err = refresh(ctx, c.API(), user, it)
-		if err != nil {
-			return err
-		}
-	}
-	_, err := c.Download(loc).WithSize(it.Size).WithOffset(offset).WithRefresh(func(ctx context.Context) (tg.InputFileLocationClass, error) { return refresh(ctx, c.API(), user, it) }).Stream(ctx, out)
-	return err
-}
-
 type Bot struct {
-	stream func(context.Context, int64, Item, io.Writer) error
+	stream func(context.Context, int64, transfer.Item, io.Writer) error
 	out    chan notice
-	fetch  func(context.Context, int64, Item, string) error
+	fetch  func(context.Context, int64, transfer.Item, string) error
 }
 
 type notice struct {
@@ -398,7 +244,7 @@ func (a *App) telegram(ctx context.Context) {
 	}
 }
 
-func (a *App) connect(parent context.Context, c Config) error {
+func (a *App) connect(parent context.Context, c config.Config) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	dispatcher := tg.NewUpdateDispatcher()
@@ -421,19 +267,19 @@ func (a *App) connect(parent context.Context, c Config) error {
 	}
 	client := telegram.NewClient(c.APIID, c.Hash, opts)
 	b := &Bot{out: make(chan notice, 1024)}
-	b.stream = func(task context.Context, user int64, it Item, out io.Writer) error {
-		transfer, stop := context.WithTimeout(task, 24*time.Hour)
+	b.stream = func(task context.Context, user int64, it transfer.Item, out io.Writer) error {
+		transferCtx, stop := context.WithTimeout(task, 24*time.Hour)
 		defer stop()
 		detach := context.AfterFunc(ctx, stop)
 		defer detach()
-		return streamTelegram(transfer, client, user, it, 0, out)
+		return transfer.StreamTelegram(transferCtx, client, user, it, 0, out)
 	}
-	b.fetch = func(task context.Context, user int64, it Item, tmp string) error {
-		transfer, stop := context.WithTimeout(task, 24*time.Hour)
+	b.fetch = func(task context.Context, user int64, it transfer.Item, tmp string) error {
+		transferCtx, stop := context.WithTimeout(task, 24*time.Hour)
 		defer stop()
 		detach := context.AfterFunc(ctx, stop)
 		defer detach()
-		return downloadTelegram(transfer, client, a.root, user, it, tmp)
+		return transfer.DownloadTelegram(transferCtx, client, a.root, user, it, tmp)
 	}
 	remember := func(e tg.Entities, id int64) {
 		if u := e.Users[id]; u != nil && u.AccessHash != 0 && !u.Min {
@@ -456,8 +302,8 @@ func (a *App) connect(parent context.Context, c Config) error {
 		if reply, ok := m.ReplyTo.(*tg.MessageReplyHeader); ok {
 			ev.Reply = int64(reply.ReplyToMsgID)
 		}
-		if it, ok := attachment(m); ok {
-			ev.Items = []Item{it}
+		if it, ok := transfer.Attachment(m); ok {
+			ev.Items = []transfer.Item{it}
 			ev.Group = m.GroupedID
 		}
 		a.message(b, ev)

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -16,34 +16,24 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gotd/td/tgerr"
-)
 
-type Item struct {
-	RemoteTemp             string `json:",omitempty"`
-	Modified               int64  `json:",omitempty"`
-	Original, Caption      string
-	Generated              bool
-	Status                 string
-	Bytes                  int64
-	Name, Key, Path, Error string
-	Pending                string `json:",omitempty"`
-	Message, Size          int64
-	Skipped                bool
-	Ref                    *fileRef `json:",omitempty"`
-}
+	"tg-x/internal/config"
+	"tg-x/internal/transfer"
+	"tg-x/internal/xmedia"
+)
 
 type Task struct {
 	remoteSizes                                map[string]int64
 	Prompt                                     *NamePrompt
 	Choice                                     NameChoice
-	Policy                                     Preferences
+	Policy                                     config.Preferences
 	Title, Dir                                 string
 	Conflict                                   *Conflict
 	CollectUntil                               int64
 	ID, User, Created, Started, Finished, Next int64
 	Source, Link, State, Error                 string
-	Target                                     Storage
-	Items                                      []Item
+	Target                                     config.Storage
+	Items                                      []transfer.Item
 	Current, Attempts                          int
 	Bytes, Speed                               int64
 	Force                                      bool
@@ -109,17 +99,17 @@ func (a *App) loadTasks() error {
 		j.ID = id
 		if j.Target.ID == "" {
 			for _, s := range a.cfg.Stores {
-				if !s.remote() && s.Name == j.Target.Name && s.Path == j.Target.Path {
+				if !s.Remote() && s.Name == j.Target.Name && s.Path == j.Target.Path {
 					j.Target = s
 					break
 				}
 			}
-		} else if s, ok := a.cfg.store(j.Target.ID); ok {
+		} else if s, ok := a.cfg.Store(j.Target.ID); ok {
 			j.Target.Name = s.Name
 		}
 		// 文件已发布但任务还没落库时可能断电，只有相同 inode 才能证明是本次写入。
 		for i, it := range j.Items {
-			if it.Pending == "" || j.Target.remote() {
+			if it.Pending == "" || j.Target.Remote() {
 				continue
 			}
 			tmp := path.Join(workdir(id), strconv.Itoa(i)+".part")
@@ -155,7 +145,7 @@ func (a *App) persist(j *Task) error {
 	return nil
 }
 
-func (a *App) create(user int64, link string, items []Item, force bool) (int64, error) {
+func (a *App) create(user int64, link string, items []transfer.Item, force bool) (int64, error) {
 	return a.submit(event{User: user, Text: link, Items: items}, force)
 }
 
@@ -166,7 +156,7 @@ func (a *App) submit(ev event, force bool) (int64, error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	dst, ok := a.cfg.target(user, "")
+	dst, ok := a.cfg.Target(user, "")
 	if !ok {
 		return 0, errors.New("请先由管理员授权并设置存储目录")
 	}
@@ -194,7 +184,7 @@ func (a *App) submit(ev event, force bool) (int64, error) {
 		if album != nil {
 			next := *album
 			next.Items = append(slices.Clone(album.Items), items...)
-			slices.SortFunc(next.Items, func(x, y Item) int { return int(x.Message - y.Message) })
+			slices.SortFunc(next.Items, func(x, y transfer.Item) int { return int(x.Message - y.Message) })
 			next.Next = now() + 2
 			next.CollectUntil = time.Now().Add(2 * time.Second).UnixMilli()
 			if e := a.persist(&next); e != nil {
@@ -204,19 +194,19 @@ func (a *App) submit(ev event, force bool) (int64, error) {
 			return album.ID, nil
 		}
 	}
-	j := &Task{Policy: a.cfg.preferences(user), Input: ev.Msg, Group: ev.Group, User: user, Created: now(), Target: dst, Source: "Telegram", State: "queued", Items: items, Force: force}
+	j := &Task{Policy: a.cfg.Preferences(user), Input: ev.Msg, Group: ev.Group, User: user, Created: now(), Target: dst, Source: "Telegram", State: "queued", Items: items, Force: force}
 	if ev.Group != 0 {
 		j.Next = now() + 2
 		j.CollectUntil = time.Now().Add(2 * time.Second).UnixMilli()
 	}
 	if len(items) == 0 {
-		url, ok := postURL(link)
+		url, ok := xmedia.PostURL(link)
 		if !ok {
 			return 0, errors.New("请发送文件或有效的 X / Twitter 帖子链接")
 		}
 		j.Link = url
 		j.Source = "X"
-		j.Items = []Item{}
+		j.Items = []transfer.Item{}
 	}
 	res, e := a.db.Exec("INSERT INTO tasks(body) VALUES(?)", encode(j))
 	if e != nil {
@@ -520,7 +510,7 @@ func (a *App) scheduler(ctx context.Context) {
 						j.State = "completed"
 					default:
 						j.Error = e.Error()
-						if j.Attempts <= 3 && !errors.Is(e, noSpace) && !errors.Is(e, revoked) && !errors.Is(e, permanent) {
+						if j.Attempts <= 3 && !errors.Is(e, noSpace) && !errors.Is(e, revoked) && !errors.Is(e, transfer.ErrPermanent) {
 							j.State = "waiting"
 							j.Next = now() + int64(3<<j.Attempts)
 							if d, ok := tgerr.AsFloodWait(e); ok {
@@ -552,20 +542,19 @@ func (a *App) scheduler(ctx context.Context) {
 }
 
 var revoked = errors.New("存储授权已失效")
-var permanent = errors.New("无法下载")
 
 func workdir(id int64) string { return fmt.Sprintf(".tgx/tmp/job-%d", id) }
 
 func (a *App) allowed(j *Task) bool {
-	s, ok := a.cfg.store(j.Target.ID)
+	s, ok := a.cfg.Store(j.Target.ID)
 	if !ok {
 		return false
 	}
-	_, ok = a.cfg.target(j.User, s.Name)
+	_, ok = a.cfg.Target(j.User, s.Name)
 	return ok && s.Type == j.Target.Type && s.Path == j.Target.Path && s.Root == j.Target.Root
 }
 
-func (a *App) download(ctx context.Context, j *Task, c Config) error {
+func (a *App) download(ctx context.Context, j *Task, c config.Config) error {
 	a.mu.Lock()
 	ok := a.allowed(j)
 	complete := len(j.Items) > 0
@@ -586,7 +575,7 @@ func (a *App) download(ctx context.Context, j *Task, c Config) error {
 	if err := a.root.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	var media []medium
+	var media []xmedia.Medium
 	var auth *xSession
 	defer func() {
 		if auth != nil {
@@ -607,7 +596,7 @@ func (a *App) download(ctx context.Context, j *Task, c Config) error {
 				a.markX(auth, "登录已失效")
 			}
 			if ctx.Err() != nil {
-				return fmt.Errorf("%w，X 绑定已变更或任务已取消", permanent)
+				return fmt.Errorf("%w，X 绑定已变更或任务已取消", transfer.ErrPermanent)
 			}
 		}
 		if err != nil {
@@ -617,15 +606,15 @@ func (a *App) download(ctx context.Context, j *Task, c Config) error {
 		// 不同解析路径可能返回不同的媒体顺序，重试时不能把图片当作原视频发布。
 		if len(j.Items) > 0 && len(j.Items) != len(media) {
 			a.mu.Unlock()
-			return fmt.Errorf("%w，帖子媒体列表已变化，请重新提交", permanent)
+			return fmt.Errorf("%w，帖子媒体列表已变化，请重新提交", transfer.ErrPermanent)
 		}
 		for i, m := range media {
 			if i < len(j.Items) && j.Items[i].Key != "x:"+m.Name {
 				a.mu.Unlock()
-				return fmt.Errorf("%w，帖子媒体列表已变化，请重新提交", permanent)
+				return fmt.Errorf("%w，帖子媒体列表已变化，请重新提交", transfer.ErrPermanent)
 			}
 			if i >= len(j.Items) {
-				j.Items = append(j.Items, Item{Name: m.Name, Original: m.Name, Caption: m.Caption, Key: "x:" + m.Name})
+				j.Items = append(j.Items, transfer.Item{Name: m.Name, Original: m.Name, Caption: m.Caption, Key: "x:" + m.Name})
 			}
 		}
 		err = a.persist(j)
@@ -643,7 +632,7 @@ func (a *App) download(ctx context.Context, j *Task, c Config) error {
 		a.mu.Unlock()
 		return errName
 	}
-	if j.Target.remote() {
+	if j.Target.Remote() {
 		d := a.remotes[j.Target.ID]
 		a.mu.Unlock()
 		if d == nil {
@@ -689,7 +678,7 @@ func (a *App) download(ctx context.Context, j *Task, c Config) error {
 		reserve := int64(c.ReserveMB) << 20
 		var existing int64
 		if st, err := a.root.Stat(tmp); err == nil && j.Source == "Telegram" && strings.HasPrefix(it.Key, "doc:") && st.Size() < it.Size {
-			existing = st.Size() / blockSize * blockSize
+			existing = st.Size() / transfer.BlockSize * transfer.BlockSize
 		}
 		if free-reserve < it.Size-existing {
 			return noSpace
@@ -777,7 +766,7 @@ func (a *App) download(ctx context.Context, j *Task, c Config) error {
 		if saveErr != nil {
 			return saveErr
 		}
-		if errors.Is(e, noSpace) || errors.Is(e, permanent) || errors.Is(e, rateX) {
+		if errors.Is(e, noSpace) || errors.Is(e, transfer.ErrPermanent) || errors.Is(e, rateX) {
 			return e
 		}
 	}

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -15,6 +15,10 @@ import (
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+
+	"tg-x/internal/config"
+	"tg-x/internal/transfer"
+	"tg-x/internal/xmedia"
 )
 
 type replyRPC struct {
@@ -32,7 +36,7 @@ func (rpc *replyRPC) Invoke(ctx context.Context, input bin.Encoder, output bin.D
 }
 func TestQuotedNoticeAndDeletedSource(t *testing.T) {
 	a := testApp(t)
-	j := Task{ID: 1, User: 1, Input: 17, Group: 5, Items: []Item{{Message: 11}, {Message: 12, Caption: "旅行"}}}
+	j := Task{ID: 1, User: 1, Input: 17, Group: 5, Items: []transfer.Item{{Message: 11}, {Message: 12, Caption: "旅行"}}}
 	if j.replyID() != 12 {
 		t.Fatal("did not select album caption")
 	}
@@ -96,7 +100,7 @@ func TestNamingReplyIsolationExpiry(t *testing.T) {
 	if b.jobs[2].State != "queued" || b.jobs[2].Choice.Mode != "default" {
 		t.Fatal("timeout")
 	}
-	single := Task{Policy: Preferences{Group: "on", Ask: "ask"}, Items: []Item{{Name: "a.mp4"}}}
+	single := Task{Policy: config.Preferences{Group: "on", Ask: "ask"}, Items: []transfer.Item{{Name: "a.mp4"}}}
 	if single.askName() {
 		t.Fatal("unnecessary prompt")
 	}
@@ -140,7 +144,7 @@ func TestEmptySnapshotAndFailure(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: "tgx", Value: "demo"})
 	req.Header.Set("X-TGX", "1")
 	w := httptest.NewRecorder()
-	a.handler().ServeHTTP(w, req)
+	a.handler(nil).ServeHTTP(w, req)
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
@@ -185,7 +189,7 @@ func TestXProxyRouting(t *testing.T) {
 		}
 	}()
 	addr := "socks5://" + listener.Addr().String()
-	cl, err := xClient(addr)
+	cl, err := xmedia.Client(addr)
 	must(t, err)
 	defer cl.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -195,13 +199,13 @@ func TestXProxyRouting(t *testing.T) {
 		t.Fatal("verification bypassed proxy")
 	}
 	before := len(requests)
-	if len(embedded(ctx, "123", addr)) != 0 || len(requests) <= before {
+	if len(xmedia.Embedded(ctx, "123", addr)) != 0 || len(requests) <= before {
 		t.Fatal("media bypassed proxy")
 	}
 	if os.Getenv("TGX_PROXY_TEST") == "1" {
 		for _, bin := range []string{"gallery-dl", "yt-dlp"} {
 			before = len(requests)
-			args := proxyArgs(addr)
+			args := xmedia.ProxyArgs(addr)
 			if bin == "gallery-dl" {
 				args = append(args, "--config-ignore", "--retries", "0", "--dump-json")
 			} else {

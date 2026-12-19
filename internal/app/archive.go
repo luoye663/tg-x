@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"errors"
@@ -9,42 +9,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"tg-x/internal/config"
+	"tg-x/internal/fileutil"
+	"tg-x/internal/transfer"
 )
 
-// 空值表示继承，任务中只保存解析后的偏好，旧任务的零值表示沿用原路径。
-type Preferences struct{ Group, File, Folder, Ask string }
-
-var defaults = Preferences{"on", "original", "caption", "auto"}
-
-func (p Preferences) valid() bool {
-	return slices.Contains([]string{"", "auto", "ask"}, p.Ask) && slices.Contains([]string{"", "on", "off"}, p.Group) && slices.Contains([]string{"", "original", "caption", "source"}, p.File) && slices.Contains([]string{"", "caption", "date", "source"}, p.Folder)
-}
-
-func (p Preferences) inherit(base Preferences) Preferences {
-	if p.Ask == "" {
-		p.Ask = base.Ask
-	}
-	if p.Group == "" {
-		p.Group = base.Group
-	}
-	if p.File == "" {
-		p.File = base.File
-	}
-	if p.Folder == "" {
-		p.Folder = base.Folder
-	}
-	return p
-}
-
-func (c Config) preferences(id int64) Preferences {
-	u, _ := c.user(id)
-	return u.Prefs.inherit(c.Defaults.inherit(defaults))
-}
-
 // 调用方持有 mu。复制用户切片后保存，已有配置快照不会被就地修改。
-func (a *App) setPreferences(id int64, p Preferences) error {
-	if !p.valid() {
+func (a *App) setPreferences(id int64, p config.Preferences) error {
+	if !p.Valid() {
 		return errors.New("设置无效")
 	}
 	c := a.cfg
@@ -56,34 +29,6 @@ func (a *App) setPreferences(id int64, p Preferences) error {
 		}
 	}
 	return revoked
-}
-
-func shorten(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	for limit > 0 && !utf8.RuneStart(s[limit]) {
-		limit--
-	}
-	return s[:limit]
-}
-
-func caption(text string) string {
-	for _, line := range strings.Split(text, "\n") {
-		var parts []string
-		for _, part := range strings.Fields(line) {
-			l := strings.ToLower(part)
-			if !strings.HasPrefix(l, "https://") && !strings.HasPrefix(l, "http://") && !strings.HasPrefix(l, "www.") && !strings.HasPrefix(l, "tg://") {
-				parts = append(parts, part)
-			}
-		}
-		if line = strings.Trim(strings.Join(parts, " "), ". "); line != "" {
-			if name := strings.Trim(shorten(filename(line), 180), " ._"); name != "" {
-				return name
-			}
-		}
-	}
-	return ""
 }
 
 func (j *Task) directory() string {
@@ -105,7 +50,7 @@ func (j *Task) naming() {
 		return
 	}
 	for _, it := range j.Items {
-		if c := caption(it.Caption); c != "" {
+		if c := fileutil.Caption(it.Caption); c != "" {
 			j.Title = c
 			break
 		}
@@ -127,12 +72,12 @@ func (j *Task) naming() {
 		}
 		if multi && title != "" {
 			suffix := fmt.Sprintf("_%02d", i+1)
-			title = shorten(title, 180-len(suffix)) + suffix
+			title = fileutil.Shorten(title, 180-len(suffix)) + suffix
 		}
 		switch {
 		case j.Choice.Mode == "original":
 			if it.Original != "" {
-				base = strings.TrimSuffix(filename(it.Original), ext)
+				base = strings.TrimSuffix(fileutil.Filename(it.Original), ext)
 			}
 		case j.Choice.Mode == "caption" || j.Choice.Mode == "file" || j.Choice.Mode == "both":
 			base = title
@@ -141,7 +86,7 @@ func (j *Task) naming() {
 		case title != "" && (j.Policy.File == "caption" || j.Policy.File == "original" && it.Generated):
 			base = title
 		}
-		it.Name = shorten(filename(base), 180) + ext
+		it.Name = fileutil.Shorten(fileutil.Filename(base), 180) + ext
 	}
 }
 
@@ -164,7 +109,7 @@ func (j *Task) folder() string {
 		return fallback
 	}
 	if j.Policy.Folder == "date" {
-		return shorten(stamp.Format("2006-01-02_")+j.Title, 180)
+		return fileutil.Shorten(stamp.Format("2006-01-02_")+j.Title, 180)
 	}
 	return j.Title
 }
@@ -181,8 +126,8 @@ var errDecision = errors.New("等待选择重复文件处理方式")
 var errBusy = errors.New("等待同来源任务完成")
 
 // 只使用一个历史任务内的文件，按媒体标识逐项匹配，不能拼接多个相册或跨用户引用路径。
-func (a *App) matching(j, old *Task) (map[int]Item, bool) {
-	found := map[int]Item{}
+func (a *App) matching(j, old *Task) (map[int]transfer.Item, bool) {
+	found := map[int]transfer.Item{}
 	if old == nil || old.ID == j.ID || old.User != j.User || old.Target.ID != j.Target.ID || old.Source != j.Source || !old.done() || old.State == "skipped" {
 		return found, false
 	}
@@ -190,7 +135,7 @@ func (a *App) matching(j, old *Task) (map[int]Item, bool) {
 	if dir != j.Target.Path && path.Dir(dir) != j.Target.Path {
 		return found, false
 	}
-	byKey := map[string][]Item{}
+	byKey := map[string][]transfer.Item{}
 	for _, it := range old.Items {
 		if it.Key != "" {
 			byKey[it.Key] = append(byKey[it.Key], it)
@@ -205,10 +150,10 @@ func (a *App) matching(j, old *Task) (map[int]Item, bool) {
 		}
 		prior := entries[0]
 		byKey[it.Key] = entries[1:]
-		if prior.Path == "" || path.Dir(prior.Path) != dir || !validPath(prior.Path) {
+		if prior.Path == "" || path.Dir(prior.Path) != dir || !fileutil.ValidPath(prior.Path) {
 			continue
 		}
-		if j.Target.remote() {
+		if j.Target.Remote() {
 			if (j.remoteSizes != nil && j.remoteSizes[prior.Path] == prior.Size || j.Conflict != nil && i < len(j.Conflict.Sizes) && j.Conflict.Sizes[i] == prior.Size) && prior.Size > 0 {
 				found[i] = prior
 			}
@@ -254,7 +199,7 @@ func (a *App) prepare(j *Task) error {
 	if !a.allowed(j) {
 		return revoked
 	}
-	if j.Target.remote() && j.Dir != "" {
+	if j.Target.Remote() && j.Dir != "" {
 		return nil
 	}
 	if j.Dir != "" || j.Policy.Group == "" {
@@ -276,7 +221,7 @@ func (a *App) prepare(j *Task) error {
 				return revoked
 			}
 			if st, err := a.root.Lstat(j.Dir); err != nil || !st.IsDir() {
-				return fmt.Errorf("%w，原分组目录不存在，请恢复目录或另存", permanent)
+				return fmt.Errorf("%w，原分组目录不存在，请恢复目录或另存", transfer.ErrPermanent)
 			}
 		}
 		return nil
@@ -301,7 +246,7 @@ func (a *App) prepare(j *Task) error {
 			return errDecision
 		}
 	}
-	if j.Target.remote() {
+	if j.Target.Remote() {
 		return nil
 	}
 	dir := j.Target.Path

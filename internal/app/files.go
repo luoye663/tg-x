@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -13,25 +13,21 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/sys/unix"
+
+	"tg-x/internal/fileutil"
 )
 
-var invalid = errors.New("路径无效，禁止访问链接、特殊文件和内部目录")
 var noSpace = errors.New("磁盘可用空间不足")
 
 type localStorage struct{ root *os.Root }
 
-func validPath(p string) bool {
-	return fs.ValidPath(p) && !strings.ContainsAny(p, "\\\x00") && !strings.Contains("/"+strings.ToLower(p)+"/", "/.tgx/") && !strings.ContainsAny(p, "\r\n")
-}
-
 // os.Root 限制根目录，额外逐层拒绝符号链接，防止借用其他授权目录。
 func (a localStorage) check(p string) error {
-	if !validPath(p) {
-		return invalid
+	if !fileutil.ValidPath(p) {
+		return fileutil.ErrInvalidPath
 	}
 	cur := "."
 	for _, part := range strings.Split(p, "/") {
@@ -44,7 +40,7 @@ func (a localStorage) check(p string) error {
 			return e
 		}
 		if !info.IsDir() && !info.Mode().IsRegular() {
-			return invalid
+			return fileutil.ErrInvalidPath
 		}
 	}
 	return nil
@@ -82,33 +78,12 @@ func (a localStorage) disk() (int64, int64) {
 	return int64(st.Blocks) * st.Bsize, int64(st.Bavail) * st.Bsize
 }
 
-func filename(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || strings.ContainsRune("/\\:*?\"<>|", r) {
-			return '_'
-		}
-		return r
-	}, s)
-	s = strings.Trim(s, ". ")
-	if s == "" {
-		return "file"
-	}
-	if len(s) > 210 {
-		ext := path.Ext(s)
-		if len(ext) > 24 {
-			ext = ""
-		}
-		s = shorten(strings.TrimSuffix(s, ext), 210-len(ext)) + ext
-	}
-	return s
-}
-
 // 用硬链接原子发布，外部程序同时写入同名文件也不会被覆盖。
 func (a localStorage) publish(tmp, dir, name string, prepare func(string) error) (string, error) {
 	if e := a.check(dir); e != nil {
 		return "", e
 	}
-	name = filename(name)
+	name = fileutil.Filename(name)
 	ext := path.Ext(name)
 	for i := 0; i < 10000; i++ {
 		dest := path.Join(dir, name)

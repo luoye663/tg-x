@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"golang.org/x/net/webdav"
+
+	"tg-x/internal/config"
+	"tg-x/internal/transfer"
 )
 
 // 在来源数据尚未生成完时检查 WebDAV 已实际收到文件内容，防止退化成整文件缓冲。
@@ -25,18 +28,18 @@ func TestLargeWebDAVStream(t *testing.T) {
 	a := testApp(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	in := storageInput{Storage: Storage{Name: "test", Type: "webdav", URL: srv.URL + "/"}}
+	in := storageInput{Storage: config.Storage{Name: "test", Type: "webdav", URL: srv.URL + "/"}}
 	spec, d, err := a.testStorage(ctx, in)
 	must(t, err)
 	must(t, a.mutateStorage("", in, spec, d, false))
 	c := a.cfg
-	c.Users = []User{{ID: 1, Default: spec.Name, Allowed: []string{spec.Name}}}
+	c.Users = []config.User{{ID: 1, Default: spec.Name, Allowed: []string{spec.Name}}}
 	must(t, a.configure(c))
 	const size int64 = 512 << 20
-	id, err := a.create(1, "", []Item{{Name: "stream.bin", Size: size, Message: 123, Key: "doc:123"}}, false)
+	id, err := a.create(1, "", []transfer.Item{{Name: "stream.bin", Size: size, Message: 123, Key: "doc:123"}}, false)
 	must(t, err)
 	j := a.jobs[id]
-	a.bridge = &Bot{out: make(chan notice, 8), stream: func(ctx context.Context, _ int64, _ Item, w io.Writer) error {
+	a.bridge = &Bot{out: make(chan notice, 8), stream: func(ctx context.Context, _ int64, _ transfer.Item, w io.Writer) error {
 		chunk := make([]byte, 64<<10)
 		for sent := int64(0); sent < size; sent += int64(len(chunk)) {
 			if ctx.Err() != nil {

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -12,6 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"tg-x/internal/config"
+	"tg-x/internal/fileutil"
+	"tg-x/internal/transfer"
+	"tg-x/internal/xmedia"
 )
 
 // 仅把命中来源标识的候选路径带出锁做网络查询，回到锁内再按授权和任务状态决定是否询问。
@@ -34,7 +39,7 @@ func (a *App) prepareRemote(ctx context.Context, j *Task, d *remoteDisk) error {
 				continue
 			}
 			for _, it := range old.Items {
-				if keys[it.Key] && it.Path != "" && validPath(it.Path) {
+				if keys[it.Key] && it.Path != "" && fileutil.ValidPath(it.Path) {
 					dirs[path.Dir(it.Path)] = true
 				}
 			}
@@ -47,8 +52,8 @@ func (a *App) prepareRemote(ctx context.Context, j *Task, d *remoteDisk) error {
 	a.mu.Unlock()
 	sizes := map[string]int64{}
 	for dir := range dirs {
-		if !validPath(dir) {
-			return invalid
+		if !fileutil.ValidPath(dir) {
+			return fileutil.ErrInvalidPath
 		}
 		entries, truncated, err := d.list(ctx, dir, "")
 		if os.IsNotExist(err) && dir != prevDir {
@@ -82,7 +87,7 @@ func (a *App) prepareRemote(ctx context.Context, j *Task, d *remoteDisk) error {
 		defer a.mu.Unlock()
 		for _, it := range j.Items {
 			if it.Skipped && sizes[it.Path] != it.Size {
-				return fmt.Errorf("%w，原分组已变更，请另存", permanent)
+				return fmt.Errorf("%w，原分组已变更，请另存", transfer.ErrPermanent)
 			}
 		}
 		return nil
@@ -134,7 +139,7 @@ func (w *trackedWriter) Write(p []byte) (int, error) {
 	return n, e
 }
 
-func (a *App) downloadRemote(ctx context.Context, j *Task, d *remoteDisk, media []medium, c Config, auth *xSession) error {
+func (a *App) downloadRemote(ctx context.Context, j *Task, d *remoteDisk, media []xmedia.Medium, c config.Config, auth *xSession) error {
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
 	defer cancel()
 	if err := a.prepareRemote(ctx, j, d); err != nil {
@@ -200,14 +205,14 @@ func (a *App) downloadRemote(ctx context.Context, j *Task, d *remoteDisk, media 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if errors.Is(err, revoked) || errors.Is(err, noSpace) || errors.Is(err, permanent) || errors.Is(err, rateX) {
+		if errors.Is(err, revoked) || errors.Is(err, noSpace) || errors.Is(err, transfer.ErrPermanent) || errors.Is(err, rateX) {
 			return err
 		}
 	}
 	return failure
 }
 
-func (a *App) transferRemote(ctx context.Context, j *Task, i int, it *Item, d *remoteDisk, dir, tmp string, bridge *Bot, media []medium, c Config, auth *xSession) error {
+func (a *App) transferRemote(ctx context.Context, j *Task, i int, it *transfer.Item, d *remoteDisk, dir, tmp string, bridge *Bot, media []xmedia.Medium, c config.Config, auth *xSession) error {
 	// 重启时若远端移动已完成且临时对象已消失，先核对最终对象，防止重复发布。
 	if it.RemoteTemp != "" {
 		if it.Pending != "" {
@@ -243,7 +248,7 @@ func (a *App) transferRemote(ctx context.Context, j *Task, i int, it *Item, d *r
 		m := media[i]
 		u, err := url.Parse(m.URL)
 		if err == nil && u.Scheme == "https" && (m.Photo && u.Host == "pbs.twimg.com" || u.Host == "video.twimg.com" && strings.HasSuffix(u.Path, ".mp4")) {
-			client, e := xClient(c.Proxy)
+			client, e := xmedia.Client(c.Proxy)
 			if e != nil {
 				return e
 			}

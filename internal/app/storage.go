@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,96 +16,16 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"tg-x/internal/config"
+	"tg-x/internal/fileutil"
+	"tg-x/internal/xmedia"
 )
 
-type Storage struct {
-	ID, Name, Type, Path                      string
-	Host, URL, Share, Domain, User, Root, TLS string
-	Port                                      int
-}
 type storageInput struct {
-	Storage
+	config.Storage
 	Password string
 	Version  int
-}
-
-func (s Storage) remote() bool { return s.Type != "" && s.Type != "local" }
-func (s Storage) sameLocation(t Storage) bool {
-	s.Name = ""
-	t.Name = ""
-	return s == t
-}
-func (c Config) store(id string) (Storage, bool) {
-	for _, s := range c.Stores {
-		if s.ID == id {
-			return s, true
-		}
-	}
-	return Storage{}, false
-}
-func (s *Storage) validate() error {
-	s.Name = strings.TrimSpace(s.Name)
-	if s.Name == "" || len(s.Name) > 100 {
-		return errors.New("存储名称无效")
-	}
-	for _, v := range []string{s.Name, s.Host, s.URL, s.Share, s.Domain, s.User, s.Root, s.Path} {
-		if strings.ContainsAny(v, "\x00\r\n") {
-			return invalid
-		}
-	}
-	if !s.remote() {
-		if s.Path == "" {
-			s.Path = "."
-		}
-		if !validPath(s.Path) {
-			return invalid
-		}
-		*s = Storage{ID: s.ID, Name: s.Name, Type: "local", Path: s.Path}
-		return nil
-	}
-	s.Root = strings.Trim(s.Root, "/")
-	if s.Root == "" {
-		s.Root = "."
-	}
-	if !validPath(s.Root) {
-		return invalid
-	}
-	s.Path = "."
-	switch s.Type {
-	case "webdav":
-		u, err := url.Parse(s.URL)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" {
-			return errors.New("请填写有效的 WebDAV HTTP(S) 地址，凭证请单独填写")
-		}
-	case "smb", "ftp":
-		if s.Host == "" || strings.ContainsAny(s.Host, " /\\@") || strings.Contains(s.Host, ":") && net.ParseIP(s.Host) == nil {
-			return errors.New("主机名或 IP 地址无效")
-		}
-		if s.Type == "smb" {
-			if !validPath(s.Share) || s.Share == "." || strings.Contains(s.Share, "/") {
-				return errors.New("请填写 SMB 共享名")
-			}
-			if s.Port == 0 {
-				s.Port = 445
-			}
-		} else {
-			if !slices.Contains([]string{"", "explicit", "implicit"}, s.TLS) {
-				return errors.New("FTP 加密模式无效")
-			}
-			if s.Port == 0 {
-				s.Port = 21
-				if s.TLS == "implicit" {
-					s.Port = 990
-				}
-			}
-		}
-		if s.Port < 1 || s.Port > 65535 {
-			return errors.New("端口无效")
-		}
-	default:
-		return errors.New("存储类型无效")
-	}
-	return nil
 }
 
 func (a *App) initStorage() error {
@@ -166,7 +85,7 @@ func (a *App) initStorage() error {
 		return err
 	}
 	if st, e := os.Lstat(dir); e != nil || !st.IsDir() {
-		return invalid
+		return fileutil.ErrInvalidPath
 	}
 	files, err := os.ReadDir(dir)
 	if err != nil {
@@ -189,7 +108,7 @@ func (a *App) initStorage() error {
 			a.cfg.Stores[i] = s
 			changed = true
 		}
-		if s.remote() {
+		if s.Remote() {
 			var encrypted []byte
 			if err = a.db.QueryRow("SELECT secret FROM storage_keys WHERE id=?", s.ID).Scan(&encrypted); err != nil {
 				return err
@@ -208,7 +127,7 @@ func (a *App) initStorage() error {
 	}
 	// 老版本以名称和目录定位本地存储。写回任务 ID 后，即使存储改名并重启也能找到原位置。
 	for _, s := range a.cfg.Stores {
-		if !s.remote() {
+		if !s.Remote() {
 			_, e := a.db.Exec("UPDATE tasks SET body=json_set(body,'$.Target.ID',?,'$.Target.Type','local') WHERE coalesce(json_extract(body,'$.Target.ID'),'')='' AND json_extract(body,'$.Target.Name')=? AND json_extract(body,'$.Target.Path')=?", s.ID, s.Name, s.Path)
 			if e != nil {
 				return e
@@ -218,12 +137,12 @@ func (a *App) initStorage() error {
 	return nil
 }
 
-func (a *App) testStorage(ctx context.Context, in storageInput) (Storage, *remoteDisk, error) {
+func (a *App) testStorage(ctx context.Context, in storageInput) (config.Storage, *remoteDisk, error) {
 	s := in.Storage
-	if err := s.validate(); err != nil {
+	if err := s.Validate(); err != nil {
 		return s, nil, err
 	}
-	if !s.remote() {
+	if !s.Remote() {
 		return s, nil, a.probe(s.Path)
 	}
 	if strings.ContainsAny(in.Password, "\r\n\x00") {
@@ -235,7 +154,7 @@ func (a *App) testStorage(ctx context.Context, in storageInput) (Storage, *remot
 	a.mu.Unlock()
 	pass := ""
 	if in.Password == "" && old != nil {
-		if !old.spec.sameLocation(s) {
+		if !old.spec.SameLocation(s) {
 			return s, nil, errors.New("修改连接参数时请重新输入密码")
 		}
 		pass = old.pass
@@ -250,7 +169,7 @@ func (a *App) testStorage(ctx context.Context, in storageInput) (Storage, *remot
 	}
 	r := a.newRemote(s, pass)
 	e := r.probe(ctx)
-	if old != nil && old.spec.sameLocation(s) && in.Password == "" {
+	if old != nil && old.spec.SameLocation(s) && in.Password == "" {
 		if e == nil {
 			old.last.Store(now())
 		} else {
@@ -259,7 +178,7 @@ func (a *App) testStorage(ctx context.Context, in storageInput) (Storage, *remot
 	}
 	return s, r, e
 }
-func (a *App) mutateStorage(id string, in storageInput, s Storage, rd *remoteDisk, remove bool) error {
+func (a *App) mutateStorage(id string, in storageInput, s config.Storage, rd *remoteDisk, remove bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	c := a.cfg
@@ -268,7 +187,7 @@ func (a *App) mutateStorage(id string, in storageInput, s Storage, rd *remoteDis
 	}
 	c.Stores = slices.Clone(c.Stores)
 	c.Users = slices.Clone(c.Users)
-	i := slices.IndexFunc(c.Stores, func(st Storage) bool { return st.ID == id })
+	i := slices.IndexFunc(c.Stores, func(st config.Storage) bool { return st.ID == id })
 	if id != "" && i < 0 {
 		return errors.New("存储不存在")
 	}
@@ -289,7 +208,7 @@ func (a *App) mutateStorage(id string, in storageInput, s Storage, rd *remoteDis
 		if current := a.remotes[id]; current != nil && current.active > 0 {
 			return errors.New("存储正在使用，请稍后再试")
 		}
-		if remove || !old.sameLocation(s) || in.Password != "" {
+		if remove || !old.SameLocation(s) || in.Password != "" {
 			for _, j := range a.jobs {
 				if j.Target.ID == id && !j.done() {
 					return errors.New("存在未结束的关联任务")
@@ -299,15 +218,15 @@ func (a *App) mutateStorage(id string, in storageInput, s Storage, rd *remoteDis
 			if err := a.db.QueryRow("SELECT count(*) FROM trash WHERE store=?", id).Scan(&n); err != nil {
 				return err
 			}
-			if n > 0 && (remove || !old.sameLocation(s)) {
+			if n > 0 && (remove || !old.SameLocation(s)) {
 				return errors.New("请先处理该存储的回收项")
 			}
-			if old.remote() && !remove {
+			if old.Remote() && !remove {
 				before, after := old, s
 				before.User = after.User
 				before.Domain = after.Domain
 				before.TLS = after.TLS
-				if !before.sameLocation(after) {
+				if !before.SameLocation(after) {
 					return errors.New("更换远程位置请新建存储，保留原任务与回收站关联")
 				}
 			}
@@ -415,7 +334,7 @@ func (a *App) storageRoutes(p chi.Router) {
 				in.ID = id
 			}
 			if r.Method == "DELETE" {
-				if err := a.mutateStorage(id, in, Storage{}, nil, true); err != nil {
+				if err := a.mutateStorage(id, in, config.Storage{}, nil, true); err != nil {
 					reject(w, err)
 					return
 				}
@@ -456,7 +375,7 @@ func (a *App) testProxy(w http.ResponseWriter, r *http.Request) {
 		reject(w, errors.New("请先配置 SOCKS5 代理"))
 		return
 	}
-	client, e := xClient(in.Proxy)
+	client, e := xmedia.Client(in.Proxy)
 	if e != nil {
 		reject(w, e)
 		return

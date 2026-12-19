@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"tg-x/internal/fileutil"
 )
 
 func (a *App) remote(id string) *remoteDisk {
@@ -58,7 +60,7 @@ func (l localFiles) openFile(_ context.Context, p string) (io.ReadSeekCloser, ti
 	st, e := f.Stat()
 	if e != nil || !st.Mode().IsRegular() {
 		f.Close()
-		return nil, time.Time{}, invalid
+		return nil, time.Time{}, fileutil.ErrInvalidPath
 	}
 	return f, st.ModTime(), nil
 }
@@ -68,7 +70,7 @@ func (d *remoteDisk) openFile(ctx context.Context, p string) (io.ReadSeekCloser,
 		return nil, time.Time{}, e
 	}
 	if st.IsDir || st.Size < 0 {
-		return nil, time.Time{}, invalid
+		return nil, time.Time{}, fileutil.ErrInvalidPath
 	}
 	return &remoteReader{ctx: ctx, disk: d, path: p, size: st.Size}, st.ModTime, nil
 }
@@ -108,8 +110,8 @@ func (a *App) filesHandler(action string) http.HandlerFunc {
 		if p == "" {
 			p = "."
 		}
-		if !validPath(p) || p == "." && action != "list" {
-			reject(w, invalid)
+		if !fileutil.ValidPath(p) || p == "." && action != "list" {
+			reject(w, fileutil.ErrInvalidPath)
 			return
 		}
 		d, release, e := a.driver(id)
@@ -195,14 +197,14 @@ func (a *App) fileAction(ctx context.Context, id string, op operation) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	p := op.Path
-	if !validPath(p) || p == "." {
-		return invalid
+	if !fileutil.ValidPath(p) || p == "." {
+		return fileutil.ErrInvalidPath
 	}
 	trash := op.Action == "restore" || op.Action == "purge"
 	var orig string
 	if trash {
 		if path.Base(p) != p {
-			return invalid
+			return fileutil.ErrInvalidPath
 		}
 		if e := a.db.QueryRowContext(ctx, "SELECT store,path FROM trash WHERE id=?", p).Scan(&id, &orig); e != nil {
 			return e
@@ -233,7 +235,7 @@ func (a *App) fileAction(ctx context.Context, id string, op operation) error {
 				}
 			}
 			for _, store := range a.cfg.Stores {
-				if !store.remote() && (store.Path == p || strings.HasPrefix(store.Path, p+"/")) {
+				if !store.Remote() && (store.Path == p || strings.HasPrefix(store.Path, p+"/")) {
 					return errors.New("该目录关联存储，请先解除配置")
 				}
 			}
@@ -244,8 +246,8 @@ func (a *App) fileAction(ctx context.Context, id string, op operation) error {
 		defer rd.writes.Unlock()
 	}
 	if trash {
-		if !validPath(orig) || orig == "." {
-			return invalid
+		if !fileutil.ValidPath(orig) || orig == "." {
+			return fileutil.ErrInvalidPath
 		}
 		src := ".tgx/trash/" + p
 		if op.Action == "restore" {
@@ -272,7 +274,7 @@ func (a *App) fileAction(ctx context.Context, id string, op operation) error {
 	}
 	busy := false
 	for _, j := range a.jobs {
-		if !j.done() && (local && !j.Target.remote() || j.Target.ID == id) && (j.Dir == p || strings.HasPrefix(j.Dir, p+"/")) {
+		if !j.done() && (local && !j.Target.Remote() || j.Target.ID == id) && (j.Dir == p || strings.HasPrefix(j.Dir, p+"/")) {
 			busy = true
 			break
 		}
@@ -287,8 +289,8 @@ func (a *App) fileAction(ctx context.Context, id string, op operation) error {
 	case "mkdir":
 		return d.mkdir(ctx, p)
 	case "move":
-		if !validPath(op.To) || op.To == "." || strings.HasPrefix(op.To, p+"/") {
-			return invalid
+		if !fileutil.ValidPath(op.To) || op.To == "." || strings.HasPrefix(op.To, p+"/") {
+			return fileutil.ErrInvalidPath
 		}
 		if e := d.move(ctx, p, op.To); e != nil {
 			return e
@@ -312,12 +314,12 @@ func (a *App) fileAction(ctx context.Context, id string, op operation) error {
 		}
 		return nil
 	}
-	return invalid
+	return fileutil.ErrInvalidPath
 }
 
 func (a *App) updatePaths(store, from, to string) error {
 	for _, j := range a.jobs {
-		if store == "" && j.Target.remote() || store != "" && j.Target.ID != store {
+		if store == "" && j.Target.Remote() || store != "" && j.Target.ID != store {
 			continue
 		}
 		changed := false
@@ -358,8 +360,8 @@ func (a *App) emptyRoutes(p chi.Router) {
 		}
 		unique := map[string]bool{}
 		for _, id := range in.IDs {
-			if unique[id] || len(id) != 48 || !validPath(id) || path.Base(id) != id {
-				reject(w, invalid)
+			if unique[id] || len(id) != 48 || !fileutil.ValidPath(id) || path.Base(id) != id {
+				reject(w, fileutil.ErrInvalidPath)
 				return
 			}
 			unique[id] = true

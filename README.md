@@ -114,6 +114,16 @@ Docker 镜像已内置 Rclone 1.73.2，无需在宿主机挂载远程共享。�
 
 ## 本地开发和测试
 
+根目录的 `main.go` 嵌入前端资源并启动服务。Go 业务代码按职责放在 `internal/` 下，测试文件与对应包放在一起。
+
+| 包 | 职责 |
+| --- | --- |
+| `app` | HTTP 接口、机器人交互、任务调度、存储操作和持久化 |
+| `config` | 用户授权、偏好继承和存储配置校验 |
+| `fileutil` | 路径校验、文件名清理和 UTF-8 文本截断 |
+| `transfer` | 传输条目、Telegram 附件解析、流式下载和断点续传 |
+| `xmedia` | X 帖子链接校验、媒体解析和代理请求 |
+
 使用 Linux AMD64、Go 1.26 或更高版本、GCC、Node.js 24 和 npm。使用远程存储需将 Rclone 1.73.2 放入服务 PATH。X 下载还需要安装 FFmpeg，并在 Python 虚拟环境中安装 `requirements.txt` 的命令行工具，确保 python3、gallery-dl 和 yt-dlp 在同一个虚拟环境及服务进程 PATH 中。
 
 ```sh
@@ -131,8 +141,8 @@ npx playwright install chromium
 npm test
 ```
 
-浏览器测试会启动独立服务并使用临时目录。需要联网验证 X 混合帖时，在项目根目录执行 `TGX_LIVE_X=1 go test -count=1 -run TestLiveMixedPost -v`。在 web 目录执行 `TGX_LIVE_X=1 npm test` 可额外验证浏览器中的真实 X 下载和重复处理。常规测试使用模拟 Telegram RPC 验证大文件续传，真实机器人验收需要配置自己的凭证并从白名单账号发起私聊。
+浏览器测试会启动独立服务并使用临时目录。需要联网验证 X 混合帖时，在项目根目录执行 `TGX_LIVE_X=1 go test -count=1 -run TestLiveMixedPost -v ./internal/app`。在 web 目录执行 `TGX_LIVE_X=1 npm test` 可额外验证浏览器中的真实 X 下载和重复处理。常规测试使用模拟 Telegram RPC 验证大文件续传，真实机器人验收需要配置自己的凭证并从白名单账号发起私聊。
 
-安装 Rclone 后，可用 `TGX_STREAM_TEST=1 go test -race -run TestLargeWebDAVStream -count=1 -v` 测试 512 MiB 流式中转。测试会在本机启动独立的临时 WebDAV 服务。使用 `TGX_PROXY_TEST=1 go test -run TestXProxyRouting -count=1 -v` 还会检查 gallery-dl 和 yt-dlp 的实际代理连接。
+安装 Rclone 后，可用 `TGX_STREAM_TEST=1 go test -race -run TestLargeWebDAVStream -count=1 -v ./internal/app` 测试 512 MiB 流式中转。测试会在本机启动独立的临时 WebDAV 服务。使用 `TGX_PROXY_TEST=1 go test -run TestXProxyRouting -count=1 -v ./internal/app` 还会检查 gallery-dl 和 yt-dlp 的实际代理连接。
 
 构建镜像使用 `make image`。导出供离线 NAS 部署时执行 `docker save tg-x:local | gzip > tg-x-amd64.tar.gz`，在目标机器上用 `docker load -i tg-x-amd64.tar.gz` 导入，再用随附的 Compose 配置启动。

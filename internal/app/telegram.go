@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"fmt"
@@ -6,12 +6,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"tg-x/internal/config"
+	"tg-x/internal/fileutil"
+	"tg-x/internal/transfer"
 )
 
 type event struct {
 	User, Msg, Group, Reply int64
 	Text                    string
-	Items                   []Item
+	Items                   []transfer.Item
 }
 
 type buttons [][][2]string
@@ -22,7 +26,7 @@ func (a *App) message(b *Bot, ev event) {
 	send := func(text string, keys buttons) { b.push(notice{user: ev.User, text: text, keys: keys}) }
 	a.mu.Lock()
 	cfg := a.cfg
-	u, ok := cfg.user(ev.User)
+	u, ok := cfg.User(ev.User)
 	a.mu.Unlock()
 	if !ok {
 		send(fmt.Sprintf("尚未授权，请将你的 Telegram ID %d 发给管理员。", ev.User), nil)
@@ -52,9 +56,9 @@ func (a *App) message(b *Bot, ev event) {
 		}
 	case "/pick":
 		a.mu.Lock()
-		if u, ok := a.cfg.user(ev.User); ok && id >= 1 && id <= int64(len(u.Allowed)) && len(fields) == 3 && fields[2] == strconv.Itoa(a.cfg.Version) {
+		if u, ok := a.cfg.User(ev.User); ok && id >= 1 && id <= int64(len(u.Allowed)) && len(fields) == 3 && fields[2] == strconv.Itoa(a.cfg.Version) {
 			c := a.cfg
-			c.Users = append([]User(nil), c.Users...)
+			c.Users = append([]config.User(nil), c.Users...)
 			for i, v := range c.Users {
 				if v.ID == ev.User {
 					c.Users[i].Default = u.Allowed[id-1]
@@ -193,7 +197,7 @@ func fileLines(j *Task, start, limit int, full bool) string {
 			info = "已有 " + size(j.Conflict.Sizes[i])
 		}
 		if status == "failed" {
-			info = shorten(it.Error, 100)
+			info = fileutil.Shorten(it.Error, 100)
 			if info == "" {
 				info = "未完成"
 			}
@@ -201,7 +205,7 @@ func fileLines(j *Task, start, limit int, full bool) string {
 		if status == "skipped" || status == "cancelled" {
 			info = states[status]
 		}
-		name := shorten(it.Name, 90)
+		name := fileutil.Shorten(it.Name, 90)
 		if full {
 			name = it.Name
 		}
@@ -217,7 +221,7 @@ func progress(j *Task) string {
 	got, total, count := j.totals()
 	text := fmt.Sprintf("#%d · %s\n📁 %s", j.ID, states[j.State], j.displayDir())
 	if c := j.Conflict; c != nil && j.State == "decision" {
-		return text + fmt.Sprintf("\n共 %d 个文件 · 已存在 %d 个 · 缺少 %d 个\n已有位置 %s\n上次保存 %s UTC\n请在 24 小时内选择处理方式。", len(j.Items), c.Existing, len(j.Items)-c.Existing, shorten(c.Directory, 300), time.Unix(c.At, 0).UTC().Format("2006-01-02 15:04"))
+		return text + fmt.Sprintf("\n共 %d 个文件 · 已存在 %d 个 · 缺少 %d 个\n已有位置 %s\n上次保存 %s UTC\n请在 24 小时内选择处理方式。", len(j.Items), c.Existing, len(j.Items)-c.Existing, fileutil.Shorten(c.Directory, 300), time.Unix(c.At, 0).UTC().Format("2006-01-02 15:04"))
 	}
 	if len(j.Items) > 0 {
 		text += fmt.Sprintf("\n📦 %d/%d 个文件", count, len(j.Items))
@@ -268,7 +272,7 @@ func progress(j *Task) string {
 			n := 0
 			for _, it := range j.Items {
 				if it.Error != "" && n < 4 {
-					text += "\n❌ " + shorten(it.Name, 90) + " · " + shorten(it.Error, 120)
+					text += "\n❌ " + fileutil.Shorten(it.Name, 90) + " · " + fileutil.Shorten(it.Error, 120)
 					n++
 				}
 			}
@@ -290,8 +294,8 @@ func progress(j *Task) string {
 			text += " · 均速 " + size(transferred/elapsed) + "/s"
 		}
 	}
-	if j.Error != "" && !strings.Contains(text, shorten(j.Error, 120)) {
-		text += "\n" + shorten(j.Error, 300)
+	if j.Error != "" && !strings.Contains(text, fileutil.Shorten(j.Error, 120)) {
+		text += "\n" + fileutil.Shorten(j.Error, 300)
 	}
 	return text
 }
@@ -323,7 +327,7 @@ func (a *App) personal(id int64, args []string) (string, buttons) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	c := a.cfg
-	u, ok := c.user(id)
+	u, ok := c.User(id)
 	if !ok {
 		return "没有权限", nil
 	}
@@ -331,7 +335,7 @@ func (a *App) personal(id int64, args []string) (string, buttons) {
 		p := u.Prefs
 		switch args[0] {
 		case "reset":
-			p = Preferences{}
+			p = config.Preferences{}
 		case "group", "file", "folder", "ask":
 			if len(args) != 2 {
 				return "设置无效", nil
@@ -354,7 +358,7 @@ func (a *App) personal(id int64, args []string) (string, buttons) {
 		}
 		c = a.cfg
 	}
-	p := c.preferences(id)
+	p := c.Preferences(id)
 	group, other := "开启", "off"
 	if p.Group == "off" {
 		group, other = "关闭", "on"

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"errors"
@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+
+	"tg-x/internal/fileutil"
 )
 
 type NameChoice struct{ Mode, Text string }
@@ -51,7 +53,7 @@ func (j *Task) askName() bool {
 		return false
 	}
 	for _, it := range j.Items {
-		if c := caption(it.Caption); c != "" {
+		if c := fileutil.Caption(it.Caption); c != "" {
 			j.Title = c
 			break
 		}
@@ -119,7 +121,7 @@ func (a *App) chooseName(id, owner int64, choice NameChoice) error {
 				value = strings.TrimSuffix(value, path.Ext(value))
 			}
 		}
-		choice.Text = shorten(filename(value), 180)
+		choice.Text = fileutil.Shorten(fileutil.Filename(value), 180)
 		if choice.Mode == "draft" {
 			if p.Folder {
 				p.Step = "scope"

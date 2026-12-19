@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -16,19 +16,22 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"tg-x/internal/config"
+	"tg-x/internal/fileutil"
 )
 
 type remoteDisk struct {
 	last       atomic.Int64
 	active     int
-	spec       Storage
+	spec       config.Storage
 	pass, work string
 	slots      chan struct{}
 	// 串行化同一存储的最终命名、移动与回收操作，网络等待不占用应用全局锁。
 	writes sync.Mutex
 }
 
-func (a *App) newRemote(s Storage, pass string) *remoteDisk {
+func (a *App) newRemote(s config.Storage, pass string) *remoteDisk {
 	return &remoteDisk{spec: s, pass: pass, slots: a.remoteSlots, work: filepath.Join(a.data, "remote-work")}
 }
 
@@ -276,7 +279,7 @@ func (d *remoteDisk) list(ctx context.Context, p, query string) ([]entry, bool, 
 		if err := decoder.Decode(&f); err != nil {
 			return nil, false, err
 		}
-		if !validPath(f.Path) || f.Path == "." || !strings.Contains(strings.ToLower(f.Name), strings.ToLower(query)) {
+		if !fileutil.ValidPath(f.Path) || f.Path == "." || !strings.Contains(strings.ToLower(f.Name), strings.ToLower(query)) {
 			continue
 		}
 		out = append(out, entry{f.Name, path.Join(p, f.Path), f.IsDir, f.Size, f.ModTime.Unix()})
@@ -317,10 +320,10 @@ func (r *remoteReader) Seek(n int64, whence int) (int64, error) {
 		n += r.size
 	case io.SeekStart:
 	default:
-		return 0, invalid
+		return 0, fileutil.ErrInvalidPath
 	}
 	if n < 0 {
-		return 0, invalid
+		return 0, fileutil.ErrInvalidPath
 	}
 	r.Close()
 	r.pos = n

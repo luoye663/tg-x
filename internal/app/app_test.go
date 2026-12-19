@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+
+	"tg-x/internal/config"
+	"tg-x/internal/transfer"
 )
 
 func testApp(t *testing.T) *App {
@@ -33,8 +35,8 @@ func testApp(t *testing.T) *App {
 func settings(t *testing.T, a *App) {
 	t.Helper()
 	c := a.cfg
-	c.Users = []User{{ID: 1, Name: "Amy", Default: "a", Allowed: []string{"a", "b"}}, {ID: 2, Name: "Bob", Default: "a", Allowed: []string{"a"}}}
-	c.Stores = []Storage{{Name: "a", Path: "media/a"}, {Name: "b", Path: "b"}}
+	c.Users = []config.User{{ID: 1, Name: "Amy", Default: "a", Allowed: []string{"a", "b"}}, {ID: 2, Name: "Bob", Default: "a", Allowed: []string{"a"}}}
+	c.Stores = []config.Storage{{Name: "a", Path: "media/a"}, {Name: "b", Path: "b"}}
 	c.ReserveMB = 0
 	if e := a.configure(c); e != nil {
 		t.Fatal(e)
@@ -50,7 +52,7 @@ func must(t *testing.T, e error) {
 
 func TestLoginAndFiles(t *testing.T) {
 	a := testApp(t)
-	h := a.handler()
+	h := a.handler(nil)
 	var cookie *http.Cookie
 	request := func(method, url, body string, code int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -105,7 +107,7 @@ func TestLoginAndFiles(t *testing.T) {
 
 func TestStorageAuthorizationSnapshotAndRotation(t *testing.T) {
 	a := testApp(t)
-	if _, e := a.create(1, "", []Item{{Name: "a"}}, false); e == nil {
+	if _, e := a.create(1, "", []transfer.Item{{Name: "a"}}, false); e == nil {
 		t.Fatal("missing storage")
 	}
 	settings(t, a)
@@ -114,15 +116,15 @@ func TestStorageAuthorizationSnapshotAndRotation(t *testing.T) {
 	if a.configure(c) == nil {
 		t.Fatal("invalid interval")
 	}
-	if _, err := a.create(3, "", []Item{{Name: "a"}}, false); err == nil {
+	if _, err := a.create(3, "", []transfer.Item{{Name: "a"}}, false); err == nil {
 		t.Fatal("not authorized")
 	}
 	b := &Bot{out: make(chan notice, 20)}
 	a.bridge = b
-	first, e := a.create(1, "", []Item{{Name: "a"}}, false)
+	first, e := a.create(1, "", []transfer.Item{{Name: "a"}}, false)
 	must(t, e)
 	a.message(b, event{User: 1, Text: fmt.Sprintf("/pick 2 %d", a.cfg.Version)})
-	second, e := a.create(1, "", []Item{{Name: "b"}}, false)
+	second, e := a.create(1, "", []transfer.Item{{Name: "b"}}, false)
 	must(t, e)
 	if a.jobs[first].Target.Name != "a" || a.jobs[second].Target.Name != "b" {
 		t.Fatal("incorrect directory snapshot")
@@ -130,7 +132,7 @@ func TestStorageAuthorizationSnapshotAndRotation(t *testing.T) {
 	if e := a.action(first, 2, "cancel"); e == nil {
 		t.Fatal("cross-user action allowed")
 	}
-	third, e := a.create(2, "", []Item{{Name: "c"}}, false)
+	third, e := a.create(2, "", []transfer.Item{{Name: "c"}}, false)
 	must(t, e)
 	if a.pick().ID != first {
 		t.Fatal("FIFO")
@@ -154,7 +156,7 @@ func TestQueueRestart(t *testing.T) {
 	must(t, e)
 	j := a.jobs[id]
 	j.State = "downloading"
-	j.Items = []Item{{Name: "done", Path: "media/a/done"}, {Name: "not done"}}
+	j.Items = []transfer.Item{{Name: "done", Path: "media/a/done"}, {Name: "not done"}}
 	a.persist(j)
 	b, e := openApp(a.data, a.root.Name())
 	must(t, e)
@@ -173,7 +175,7 @@ func TestAlbumWorker(t *testing.T) {
 	settings(t, a)
 	b := &Bot{out: make(chan notice, 64)}
 	calls := 0
-	b.fetch = func(ctx context.Context, user int64, it Item, path string) error {
+	b.fetch = func(ctx context.Context, user int64, it transfer.Item, path string) error {
 		calls++
 		if err := a.root.WriteFile(path, []byte("123"), 0600); err != nil {
 			return err
@@ -184,7 +186,7 @@ func TestAlbumWorker(t *testing.T) {
 		return a.root.WriteFile(path, []byte("123456"), 0600)
 	}
 	a.bridge = b
-	a.message(b, event{User: 1, Items: []Item{{Message: 5, Key: "doc:123", Size: 6, Name: "a.txt"}, {Message: 6, Key: "doc:124", Size: 6, Name: "a.txt"}}})
+	a.message(b, event{User: 1, Items: []transfer.Item{{Message: 5, Key: "doc:123", Size: 6, Name: "a.txt"}, {Message: 6, Key: "doc:124", Size: 6, Name: "a.txt"}}})
 	if len(a.jobs) != 1 {
 		t.Fatal("not grouped")
 	}
@@ -230,7 +232,7 @@ func TestAlbumWorker(t *testing.T) {
 				t.Fatal(e)
 			}
 			if req.id == 1 {
-				_, e := a.create(1, "", []Item{{Message: 5, Key: "doc:123", Size: 6, Name: "a.txt"}}, false)
+				_, e := a.create(1, "", []transfer.Item{{Message: 5, Key: "doc:123", Size: 6, Name: "a.txt"}}, false)
 				must(t, e)
 				continue
 			}
@@ -241,22 +243,6 @@ func TestAlbumWorker(t *testing.T) {
 	}
 }
 
-func TestXParsing(t *testing.T) {
-	for _, s := range []string{"https://x.com.evil.site/name/status/1", "https://x.com/home", "file:///etc/shadow", "https://user@x.com/i/status/42"} {
-		if _, ok := postURL(s); ok {
-			t.Fatal(s)
-		}
-	}
-	link, ok := postURL("https://www.twitter.com/name/status/42/video/1?s=23")
-	if !ok || link != "https://x.com/i/status/42" {
-		t.Fatal(link)
-	}
-	items := parseGallery([]byte(`[[2,{}],[3,"https://pbs.twimg.com/media/abc?format=jpg",{"tweet_id":42}],[3,"https://video.twimg.com/clip.mp4",{}],[3,"https://pbs.twimg.com/avatar.jpg",{}],[3,"https://pbs.twimg.com/media/quote",{"tweet_id":11}],[3,"http://127.0.0.1/",{}]]`), link)
-	if len(items) != 2 || !items[0].Photo || items[1].Photo {
-		t.Fatal(items)
-	}
-}
-
 func TestSpaceAndBrokenSymlink(t *testing.T) {
 	a := testApp(t)
 	settings(t, a)
@@ -264,7 +250,7 @@ func TestSpaceAndBrokenSymlink(t *testing.T) {
 	if e := a.check("broken/file"); e == nil {
 		t.Fatal("symlink accepted")
 	}
-	id, e := a.create(1, "", []Item{{Name: "large", Size: 1 << 60}}, false)
+	id, e := a.create(1, "", []transfer.Item{{Name: "large", Size: 1 << 60}}, false)
 	must(t, e)
 	if !errors.Is(a.download(t.Context(), a.jobs[id], a.cfg), noSpace) {
 		t.Fatal("reserve ignored")
@@ -305,16 +291,16 @@ func TestLiveMixedPost(t *testing.T) {
 func TestTelegramAlbumReplayAndPrivateReferences(t *testing.T) {
 	a := testApp(t)
 	settings(t, a)
-	photo, ok := attachment(&tg.Message{ID: 12, Media: &tg.MessageMediaPhoto{Photo: &tg.Photo{ID: 80, FileReference: []byte("PRIVATE"), AccessHash: 87654321, Sizes: []tg.PhotoSizeClass{&tg.PhotoSize{Type: "s", Size: 100}, &tg.PhotoSizeProgressive{Type: "y", Sizes: []int{100, 3000, 5900}}}}}})
+	photo, ok := transfer.Attachment(&tg.Message{ID: 12, Media: &tg.MessageMediaPhoto{Photo: &tg.Photo{ID: 80, FileReference: []byte("PRIVATE"), AccessHash: 87654321, Sizes: []tg.PhotoSizeClass{&tg.PhotoSize{Type: "s", Size: 100}, &tg.PhotoSizeProgressive{Type: "y", Sizes: []int{100, 3000, 5900}}}}}})
 	if !ok || photo.Size != 5900 || photo.Ref.Thumb != "y" {
 		t.Fatal(photo)
 	}
-	doc, ok := attachment(&tg.Message{ID: 11, Media: &tg.MessageMediaDocument{Document: &tg.Document{ID: 81, Size: 3 << 30, Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: "../../input.mp4"}}}}})
+	doc, ok := transfer.Attachment(&tg.Message{ID: 11, Media: &tg.MessageMediaDocument{Document: &tg.Document{ID: 81, Size: 3 << 30, Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: "../../input.mp4"}}}}})
 	if !ok || doc.Size != 3<<30 || strings.Contains(doc.Name, "/") {
 		t.Fatal(doc)
 	}
-	for _, it := range []Item{photo, doc, photo, doc} {
-		id, e := a.submit(event{User: 1, Group: 47, Msg: it.Message, Items: []Item{it}}, false)
+	for _, it := range []transfer.Item{photo, doc, photo, doc} {
+		id, e := a.submit(event{User: 1, Group: 47, Msg: it.Message, Items: []transfer.Item{it}}, false)
 		must(t, e)
 		if id != 1 {
 			t.Fatal(id)
@@ -338,7 +324,7 @@ func TestTelegramAlbumReplayAndPrivateReferences(t *testing.T) {
 func TestPublishInterruptedBeforeCommit(t *testing.T) {
 	a := testApp(t)
 	settings(t, a)
-	id, err := a.create(1, "", []Item{{Name: "test", Size: 4, Key: "doc:1"}}, false)
+	id, err := a.create(1, "", []transfer.Item{{Name: "test", Size: 4, Key: "doc:1"}}, false)
 	must(t, err)
 	j := a.jobs[id]
 	dir := workdir(id)
@@ -364,7 +350,7 @@ func TestCancelActiveTransfer(t *testing.T) {
 	a := testApp(t)
 	settings(t, a)
 	started := make(chan struct{})
-	a.bridge = &Bot{out: make(chan notice, 12), fetch: func(ctx context.Context, _ int64, _ Item, tmp string) error {
+	a.bridge = &Bot{out: make(chan notice, 12), fetch: func(ctx context.Context, _ int64, _ transfer.Item, tmp string) error {
 		if e := a.root.WriteFile(tmp, []byte("incomplete"), 0600); e != nil {
 			return e
 		}
@@ -372,7 +358,7 @@ func TestCancelActiveTransfer(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}}
-	id, e := a.create(1, "", []Item{{Name: "file", Size: 123}}, false)
+	id, e := a.create(1, "", []transfer.Item{{Name: "file", Size: 123}}, false)
 	must(t, e)
 	ctx, stop := context.WithCancel(t.Context())
 	a.wg.Go(func() { a.scheduler(ctx) })
@@ -447,46 +433,5 @@ func TestProgressThrottleAndFlood(t *testing.T) {
 	b.push(notice{id: 1, text: "done", force: true})
 	if n = receive(); n.text != "done" || n.msg != 123 {
 		t.Fatal(n)
-	}
-}
-
-// 仅替换网络 RPC，断点处理、流式下载和写盘都使用生产实现。
-type partialRPC struct {
-	downloader.Client
-	offset int64
-}
-
-func (p *partialRPC) UploadGetFile(_ context.Context, r *tg.UploadGetFileRequest) (tg.UploadFileClass, error) {
-	if r.Offset != p.offset {
-		return nil, fmt.Errorf("请求偏移 %d，期望 %d", r.Offset, p.offset)
-	}
-	return &tg.UploadFile{Type: &tg.StorageFileMp4{}, Bytes: []byte("tail")}, nil
-}
-
-func (p *partialRPC) Download(loc tg.InputFileLocationClass) *downloader.Builder {
-	return downloader.NewDownloader().Download(p, loc)
-}
-
-func (p *partialRPC) API() *tg.Client { return nil }
-
-func TestGotdResumeOverTwoGiB(t *testing.T) {
-	a := testApp(t)
-	const base int64 = 3 << 30
-	tmp := ".tgx/tmp/resume.part"
-	f, err := a.root.OpenFile(tmp, os.O_CREATE|os.O_WRONLY, 0600)
-	must(t, err)
-	_, err = f.WriteAt([]byte("abc??"), base-3)
-	must(t, err)
-	must(t, f.Close())
-	it := Item{Size: base + 4, Ref: &fileRef{ID: 1}}
-	must(t, downloadTelegram(t.Context(), &partialRPC{offset: base}, a.root, 1, it, tmp))
-	f, err = a.root.Open(tmp)
-	must(t, err)
-	defer f.Close()
-	buf := make([]byte, 7)
-	_, err = f.ReadAt(buf, base-3)
-	must(t, err)
-	if string(buf) != "abctail" {
-		t.Fatalf("断点写入异常 %q", buf)
 	}
 }

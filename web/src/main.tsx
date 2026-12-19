@@ -77,6 +77,44 @@ const hashes = [
   "logs",
 ];
 const current = () => Math.max(0, hashes.indexOf(location.hash.slice(1)));
+type VersionInfo = {
+  current: string;
+  latest: string;
+  releaseUrl: string;
+  updateAvailable: boolean;
+};
+
+function Versions() {
+  const { data, isPending } = useQuery({
+    queryKey: ["version"],
+    queryFn: () => api<VersionInfo>("/version"),
+    refetchInterval: 15 * 60 * 1000,
+  });
+  const placeholder = isPending ? "查询中…" : "暂时无法获取";
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 px-2 pt-3 text-xs text-muted-foreground">
+      <dt>当前版本</dt>
+      <dd className="text-right break-all">{data?.current || placeholder}</dd>
+      <dt>最新版本</dt>
+      <dd className="text-right break-all">
+        {data?.latest ? (
+          <a
+            href={data.releaseUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hover:underline"
+          >
+            {data.updateAvailable && (
+              <span className="block font-medium text-primary">有新版本</span>
+            )}
+            {data.latest} ↗
+          </a>
+        ) : placeholder}
+      </dd>
+    </dl>
+  );
+}
+
 function Console() {
   const [page, show] = useState(current),
     [expanded, expand] = useState(false),
@@ -159,6 +197,7 @@ function Console() {
               {s.status}
             </div>
           </div>
+          <Versions />
         </div>
       </nav>
       <div className="min-w-0">

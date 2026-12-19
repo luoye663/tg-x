@@ -6,13 +6,30 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
     page.getByRole("button", { name, exact: true });
   const nav = (name: string) =>
     page.locator("nav").getByText(name, { exact: true }).click();
+  let latest = "v1.10.0";
+  await page.route("**/api/v1/version", (route) =>
+    route.fulfill({
+      json: {
+        current: "v1.9.0",
+        latest,
+        releaseUrl: latest && "https://github.com/luoye663/tg-x/releases/tag/" + latest,
+        updateAvailable: Boolean(latest),
+      },
+    }),
+  );
   await page.goto("/");
   await page.getByLabel("初始化密钥").fill("playwright-local-only");
   await page.getByLabel("管理员密码").fill("secure-test-password");
   await page.screenshot({ path: info.outputPath("login.png") });
   await button("创建并进入控制台").click();
   await expect(page.getByText("实时更新")).toBeVisible();
+  await expect(page.getByText("v1.9.0", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: /有新版本.*v1.10.0/ })).toHaveAttribute(
+    "href", "https://github.com/luoye663/tg-x/releases/tag/v1.10.0",
+  );
   await page.screenshot({ path: info.outputPath("dashboard.png") });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(page.getByRole("link", { name: /有新版本/ })).toBeInViewport({ ratio: 1 });
   for (const width of [1366, 1920, 2560, 3440]) {
     await page.setViewportSize({ width, height: 864 });
     const layout = await page.evaluate(() => {
@@ -316,6 +333,12 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await button("导航").click();
+  await expect(page.getByText("有新版本")).toBeVisible();
+  latest = "";
+  await page.reload();
+  await button("导航").click();
+  await expect(page.getByText("暂时无法获取")).toBeVisible();
+  await expect(page.getByText("v1.9.0", { exact: true })).toBeVisible();
   await nav("仪表盘");
   await expect(page.locator("h1")).toHaveText("仪表盘");
   await page.screenshot({

@@ -451,6 +451,18 @@ main {
   height: 25px;
   width: 25px;
 }
+@media (max-height: 850px) {
+  nav button {
+    padding-block: 8px;
+    margin-block: 1px;
+  }
+  nav small {
+    margin-block: 10px 4px;
+  }
+  nav > div:last-child {
+    padding-top: 12px;
+  }
+}
 @media (max-width: 1023px) {
   .workspace {
     padding-left: 0;

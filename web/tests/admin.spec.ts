@@ -13,6 +13,26 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   await button("创建并进入控制台").click();
   await expect(page.getByText("实时更新")).toBeVisible();
   await page.screenshot({ path: info.outputPath("dashboard.png") });
+  for (const width of [1366, 1920, 2560, 3440]) {
+    await page.setViewportSize({ width, height: 864 });
+    const layout = await page.evaluate(() => {
+      const main = document.querySelector("main")!;
+      const rect = main.getBoundingClientRect();
+      return {
+        left:
+          rect.left -
+          document.querySelector("nav")!.getBoundingClientRect().right,
+        right: innerWidth - rect.right,
+        gutter: parseFloat(getComputedStyle(main).paddingLeft),
+        overflow: document.documentElement.scrollWidth - innerWidth,
+      };
+    });
+    expect(layout.left).toBe(0);
+    expect(layout.right).toBe(0);
+    expect(layout.gutter).toBeLessThanOrEqual(40);
+    expect(layout.overflow).toBeLessThanOrEqual(0);
+  }
+  await page.setViewportSize({ width: 1366, height: 864 });
   await nav("系统设置");
   await page.getByLabel("分组保存").selectOption("off");
   await button("保存设置").click();

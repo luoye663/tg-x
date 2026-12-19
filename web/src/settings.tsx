@@ -147,7 +147,7 @@ export function Access({ s, users }: { s: State; users: boolean }) {
           )}
         </Card>
       ) : c.Stores.length ? (
-        <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-5">
+        <div className="grid md:grid-cols-2 xl:grid-cols-3 min-[1800px]:grid-cols-4 min-[2300px]:grid-cols-5 gap-5">
           {c.Stores.map((d, i) => (
             <Card key={d.Name} className="p-5">
               <div className="row">
@@ -344,7 +344,7 @@ export function Settings({ s }: { s: State }) {
             </h2>
             <span className="pill">{s.status}</span>
           </div>
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid gap-4 md:grid-cols-2 min-[1800px]:grid-cols-4">
             <Field label="API ID">
               <Input
                 type="number"

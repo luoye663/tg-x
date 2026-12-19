@@ -1,0 +1,378 @@
+package main
+
+import (
+	"fmt"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type event struct {
+	User, Msg, Group, Reply int64
+	Text                    string
+	Items                   []Item
+}
+
+type buttons [][][2]string
+
+var menu = buttons{{{"下载任务", "/tasks"}, {"下载记录", "/history"}}, {{"存储目录", "/storage"}, {"个人设置", "/settings"}}, {{"使用帮助", "/help"}}}
+
+func (a *App) message(b *Bot, ev event) {
+	send := func(text string, keys buttons) { b.push(notice{user: ev.User, text: text, keys: keys}) }
+	a.mu.Lock()
+	cfg := a.cfg
+	u, ok := cfg.user(ev.User)
+	a.mu.Unlock()
+	if !ok {
+		send(fmt.Sprintf("尚未授权，请将你的 Telegram ID %d 发给管理员。", ev.User), nil)
+		return
+	}
+	if a.nameReply(ev) {
+		return
+	}
+	fields := strings.Fields(ev.Text)
+	cmd, arg := "", ""
+	if len(fields) > 0 {
+		cmd = strings.Split(fields[0], "@")[0]
+	}
+	if len(fields) > 1 {
+		arg = fields[1]
+	}
+	id, _ := strconv.ParseInt(arg, 10, 64)
+	if len(ev.Items) > 0 {
+		cmd = ""
+	}
+	switch cmd {
+	case "/name":
+		if len(fields) == 3 {
+			if err := a.chooseName(id, ev.User, NameChoice{Mode: fields[2]}); err != nil {
+				send(err.Error(), nil)
+			}
+		}
+	case "/pick":
+		a.mu.Lock()
+		if u, ok := a.cfg.user(ev.User); ok && id >= 1 && id <= int64(len(u.Allowed)) && len(fields) == 3 && fields[2] == strconv.Itoa(a.cfg.Version) {
+			c := a.cfg
+			c.Users = append([]User(nil), c.Users...)
+			for i, v := range c.Users {
+				if v.ID == ev.User {
+					c.Users[i].Default = u.Allowed[id-1]
+				}
+			}
+			if e := a.save(c); e == nil {
+				send("当前目录 · "+u.Allowed[id-1], menu)
+			} else {
+				send("设置保存失败", nil)
+			}
+		} else {
+			send("目录已更新，请重新选择", menu)
+		}
+		a.mu.Unlock()
+	case "/settings", "/pref":
+		var args []string
+		if cmd == "/pref" {
+			args = fields[1:]
+		}
+		send(a.personal(ev.User, args))
+	case "/filemode":
+		send("文件命名", buttons{{{"原名优先", "/pref file original"}, {"说明优先", "/pref file caption"}, {"来源编号", "/pref file source"}}})
+	case "/foldermode":
+		send("目录命名", buttons{{{"说明优先", "/pref folder caption"}, {"日期加说明", "/pref folder date"}, {"来源编号", "/pref folder source"}}})
+	case "/xstatus":
+		status := a.xStatus(ev.User)
+		send("X 登录状态 · "+status.Status+"\n仅在明确需要登录时使用本人账号，文件保存到当前目录。请联系管理员在网页中更新凭证。", menu)
+	case "/files":
+		page := 0
+		if len(fields) == 3 {
+			page, _ = strconv.Atoi(fields[2])
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		j := a.jobs[id]
+		if j == nil || j.User != ev.User || page < 0 || page > max(0, len(j.Items)-1)/8 {
+			send("任务或页码无效", nil)
+			return
+		}
+		var actions [][2]string
+		if page > 0 {
+			actions = append(actions, [2]string{"上一页", fmt.Sprintf("/files %d %d", id, page-1)})
+		}
+		if (page+1)*8 < len(j.Items) {
+			actions = append(actions, [2]string{"下一页", fmt.Sprintf("/files %d %d", id, page+1)})
+		}
+		keys := buttons{{{"返回任务", fmt.Sprintf("/detail %d", id)}}}
+		if len(actions) > 0 {
+			keys = append(keys, actions)
+		}
+		send(fmt.Sprintf("#%d · 文件详情 · 第 %d 页\n%s\n%s", id, page+1, j.displayDir(), fileLines(j, page*8, 8, true)), keys)
+	case "/storage":
+		var keys buttons
+		for i, name := range u.Allowed {
+			if name == u.Default {
+				name = "✓ " + name
+			}
+			keys = append(keys, [][2]string{{name, fmt.Sprintf("/pick %d %d", i+1, cfg.Version)}})
+		}
+		send("选择默认存储目录，已提交任务不受影响。", keys)
+	case "/start", "/menu", "/help":
+		send("TG-X · 当前目录 "+u.Default+"\n\n发送或转发文件、相册，或粘贴一条 X 帖子链接即可保存。\n/settings 个人设置\n/storage 切换目录\n/tasks 下载任务\n/history 下载记录", menu)
+	case "/skip", "/copy", "/fill", "/retry", "/cancel", "/force", "/history", "/tasks", "/detail":
+		if id > 0 && cmd != "/detail" && cmd != "/tasks" && cmd != "/history" {
+			if err := a.action(id, ev.User, cmd[1:]); err != nil {
+				send(err.Error(), nil)
+			}
+			return
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		var keys buttons
+		for _, j := range a.ordered(ev.User) {
+			if cmd == "/detail" && id == j.ID {
+				send(progress(j), taskKeys(j))
+				return
+			}
+			if cmd == "/detail" || j.done() != (cmd == "/history" || cmd == "/retry") {
+				continue
+			}
+			if cmd == "/retry" && (j.State == "completed" || j.State == "skipped") {
+				continue
+			}
+			op := "/detail"
+			if cmd == "/cancel" || cmd == "/retry" {
+				op = cmd
+			}
+			keys = append(keys, [][2]string{{fmt.Sprintf("#%d · %s · %s", j.ID, states[j.State], j.Target.Name), fmt.Sprintf("%s %d", op, j.ID)}})
+			if len(keys) == 10 {
+				break
+			}
+		}
+		if len(keys) == 0 {
+			send("暂时没有匹配的任务", menu)
+		} else {
+			send("选择任务", keys)
+		}
+	default:
+		if _, err := a.submit(ev, false); err != nil {
+			send(err.Error(), menu)
+		}
+	}
+}
+
+var states = map[string]string{"naming": "等待命名", "uploading": "远程传输中", "verifying": "校验中", "existing": "已存在", "missing": "缺失", "decision": "发现重复文件，等待选择", "skipped": "已跳过", "queued": "等待下载", "resolving": "解析中", "downloading": "正在下载", "processing": "处理中", "waiting": "等待重试", "completed": "下载完成", "partial": "部分成功", "cancelled": "已取消", "cancelling": "取消中", "failed": "下载失败"}
+
+func size(n int64) string {
+	v := float64(n)
+	for _, s := range []string{"B", "KB", "MB", "GB", "TB"} {
+		if v < 1024 || s == "TB" {
+			return fmt.Sprintf("%.1f %s", v, s)
+		}
+		v /= 1024
+	}
+	return ""
+}
+
+func fileLines(j *Task, start, limit int, full bool) string {
+	var lines []string
+	for i := start; i < min(start+limit, len(j.Items)); i++ {
+		it := j.Items[i]
+		status, n := j.itemStatus(i)
+		mark := map[string]string{"existing": "📦", "missing": "⬜", "completed": "✅", "skipped": "⏭", "failed": "❌", "downloading": "⬇️", "uploading": "☁️", "verifying": "🔎", "processing": "💾", "queued": "⏳", "cancelled": "⛔"}[status]
+		info := states[status]
+		if it.Size > 0 {
+			info = size(it.Size)
+		}
+		if status == "downloading" || status == "uploading" {
+			if it.Size > 0 {
+				info = fmt.Sprintf("%.1f%%", min(100, float64(n)*100/float64(it.Size)))
+			} else {
+				info = size(n)
+			}
+		}
+		if status == "existing" {
+			info = "已有 " + size(j.Conflict.Sizes[i])
+		}
+		if status == "failed" {
+			info = shorten(it.Error, 100)
+			if info == "" {
+				info = "未完成"
+			}
+		}
+		if status == "skipped" || status == "cancelled" {
+			info = states[status]
+		}
+		name := shorten(it.Name, 90)
+		if full {
+			name = it.Name
+		}
+		lines = append(lines, fmt.Sprintf("%s %02d. %s · %s", mark, i+1, name, info))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func progress(j *Task) string {
+	if j.State == "naming" && j.Prompt != nil {
+		return j.promptText()
+	}
+	got, total, count := j.totals()
+	text := fmt.Sprintf("#%d · %s\n📁 %s", j.ID, states[j.State], j.displayDir())
+	if c := j.Conflict; c != nil && j.State == "decision" {
+		return text + fmt.Sprintf("\n共 %d 个文件 · 已存在 %d 个 · 缺少 %d 个\n已有位置 %s\n上次保存 %s UTC\n请在 24 小时内选择处理方式。", len(j.Items), c.Existing, len(j.Items)-c.Existing, shorten(c.Directory, 300), time.Unix(c.At, 0).UTC().Format("2006-01-02 15:04"))
+	}
+	if len(j.Items) > 0 {
+		text += fmt.Sprintf("\n📦 %d/%d 个文件", count, len(j.Items))
+	}
+	if !j.done() && len(j.Items) > 0 {
+		if total > 0 {
+			n := min(20, int(got*20/total))
+			text += fmt.Sprintf("\n%s%s %.1f%%\n%s / %s", strings.Repeat("█", n), strings.Repeat("░", 20-n), min(100, 100*float64(got)/float64(total)), size(got), size(total))
+		} else if got > 0 {
+			text += "\n已下载 " + size(got)
+		}
+		start := max(0, min(j.Current-4, len(j.Items)-10))
+		text += "\n\n" + fileLines(j, start, 10, false)
+		if len(j.Items) > 10 {
+			text += "\n更多文件请查看详情"
+		}
+	}
+	transferred := got
+	if j.done() {
+		var success, failed, skipped, photos, videos int
+		for i, it := range j.Items {
+			state, _ := j.itemStatus(i)
+			switch state {
+			case "completed":
+				success++
+			case "skipped":
+				skipped++
+				if it.Path != "" {
+					transferred -= it.Size
+				}
+			case "failed":
+				failed++
+			}
+			switch strings.ToLower(path.Ext(it.Name)) {
+			case ".jpeg", ".jpg", ".webp", ".gif", ".png", ".avif":
+				photos++
+			case ".mp4", ".mov", ".webm", ".avi", ".mkv":
+				videos++
+			}
+		}
+		if len(j.Items) == 1 {
+			text += "\n📄 " + j.Items[0].Name
+		} else if photos+videos > 0 {
+			text += fmt.Sprintf("\n图片 %d · 视频 %d", photos, videos)
+		}
+		text += fmt.Sprintf("\n成功 %d · 失败 %d · 跳过 %d\n已保存 %s", success, failed, skipped, size(transferred))
+		if failed > 0 {
+			n := 0
+			for _, it := range j.Items {
+				if it.Error != "" && n < 4 {
+					text += "\n❌ " + shorten(it.Name, 90) + " · " + shorten(it.Error, 120)
+					n++
+				}
+			}
+		}
+	}
+	if j.Started > 0 {
+		end := j.Finished
+		if end == 0 {
+			end = now()
+		}
+		elapsed := max(int64(1), end-j.Started)
+		text += fmt.Sprintf("\n耗时 %s", time.Duration(elapsed)*time.Second)
+		if j.Speed > 0 {
+			text += " · " + size(j.Speed) + "/s"
+			if total > got {
+				text += fmt.Sprintf("\n预计剩余 %s", time.Duration((total-got)/j.Speed)*time.Second)
+			}
+		} else if j.done() && transferred > 0 {
+			text += " · 均速 " + size(transferred/elapsed) + "/s"
+		}
+	}
+	if j.Error != "" && !strings.Contains(text, shorten(j.Error, 120)) {
+		text += "\n" + shorten(j.Error, 300)
+	}
+	return text
+}
+
+func taskKeys(j *Task) buttons {
+	if j.State == "naming" && j.Prompt != nil {
+		return j.promptKeys()
+	}
+	id := strconv.FormatInt(j.ID, 10)
+	detail := [2]string{"文件详情", "/files " + id + " 0"}
+	if j.State == "decision" && j.Conflict != nil {
+		keys := buttons{{{"跳过下载", "/skip " + id}, {"另存一份", "/copy " + id}}}
+		if j.Conflict.Fill {
+			keys = append(keys, [][2]string{{"补齐缺失文件", "/fill " + id}})
+		}
+		return append(keys, [][2]string{detail})
+	}
+	if !j.done() {
+		return buttons{{detail, {"取消下载", "/cancel " + id}}}
+	}
+	keys := buttons{{detail, {"下载记录", "/history"}}}
+	if j.State == "completed" || j.State == "skipped" {
+		return append(keys, [][2]string{{"重新下载", "/force " + id}})
+	}
+	return append(keys, [][2]string{{"重试未完成文件", "/retry " + id}})
+}
+
+func (a *App) personal(id int64, args []string) (string, buttons) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c := a.cfg
+	u, ok := c.user(id)
+	if !ok {
+		return "没有权限", nil
+	}
+	if len(args) > 0 {
+		p := u.Prefs
+		switch args[0] {
+		case "reset":
+			p = Preferences{}
+		case "group", "file", "folder", "ask":
+			if len(args) != 2 {
+				return "设置无效", nil
+			}
+			switch args[0] {
+			case "ask":
+				p.Ask = args[1]
+			case "group":
+				p.Group = args[1]
+			case "file":
+				p.File = args[1]
+			case "folder":
+				p.Folder = args[1]
+			}
+		default:
+			return "设置无效", nil
+		}
+		if err := a.setPreferences(id, p); err != nil {
+			return "设置保存失败", nil
+		}
+		c = a.cfg
+	}
+	p := c.preferences(id)
+	group, other := "开启", "off"
+	if p.Group == "off" {
+		group, other = "关闭", "on"
+	}
+	names := map[string]string{"original": "原名优先", "caption": "说明优先", "source": "来源编号", "date": "日期加说明"}
+	status := a.xStatus(id)
+	text := fmt.Sprintf("个人设置\n存储目录 · %s\n分组保存 · %s\n文件命名 · %s\n目录命名 · %s\nX 登录状态 · %s\n设置仅影响新任务。", u.Default, group, names[p.File], names[p.Folder], status.Status)
+	askLabel, askValue := "有说明时询问", "auto"
+	if p.Ask != "ask" {
+		askLabel = "默认命名"
+		askValue = "ask"
+	}
+	return text, buttons{{{"下载前 · " + askLabel, "/pref ask " + askValue}}, {{"存储目录", "/storage"}, {"切换分组保存", "/pref group " + other}}, {{"文件命名", "/filemode"}, {"目录命名", "/foldermode"}}, {{"X 账号状态", "/xstatus"}}, {{"恢复默认设置", "/pref reset"}, {"返回", "/menu"}}}
+}
+
+func (a *App) notify(j *Task, force bool) {
+	if a.bridge == nil {
+		return
+	}
+	a.bridge.push(notice{reply: j.replyID(), id: j.ID, user: j.User, msg: j.Notify, text: progress(j), keys: taskKeys(j), force: force, interval: time.Duration(a.cfg.Interval) * time.Second})
+}

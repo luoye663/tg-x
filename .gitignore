@@ -1,0 +1,10 @@
+/data/
+/downloads/
+.env
+/tg-x
+/web/node_modules/
+/web/dist/*
+!/web/dist/.keep
+/web/playwright-report/
+/web/test-results/
+__pycache__/

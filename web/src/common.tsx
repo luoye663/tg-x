@@ -39,6 +39,7 @@ export type Config = {
   Parallel: number;
   PerUser: number;
   Interval: number;
+  XTitleMaxLength: number;
   ReserveMB: number;
   RetryCount: number;
   RetryInterval: number;
@@ -284,4 +285,21 @@ export function Head({
       {children}
     </div>
   );
+}
+
+export function readPreference(key: string) {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function savePreference(key: string, value: string) {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // 浏览器禁用存储时仍保留当前页面的选择。
+  }
 }

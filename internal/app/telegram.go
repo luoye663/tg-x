@@ -13,9 +13,9 @@ import (
 )
 
 type event struct {
-	User, Msg, Group, Reply int64
-	Text                    string
-	Items                   []transfer.Item
+	User, Msg, Group, Reply, CallbackMsg int64
+	Text                                 string
+	Items                                []transfer.Item
 }
 
 type buttons [][][2]string
@@ -126,8 +126,37 @@ func (a *App) message(b *Bot, ev event) {
 		send("选择默认存储目录，已提交任务不受影响。", keys)
 	case "/start", "/menu", "/help":
 		send("TG-X · 当前目录 "+u.Default+"\n\n发送或转发文件、相册，或粘贴一条 X 帖子链接即可保存。\n/settings 个人设置\n/storage 切换目录\n/tasks 下载任务\n/history 下载记录", menu)
-	case "/xuse", "/skip", "/copy", "/fill", "/retry", "/cancel", "/force", "/history", "/tasks", "/detail":
-		if id > 0 && cmd != "/detail" && cmd != "/tasks" && cmd != "/history" {
+	case "/history", "/tasks":
+		page := 1
+		var edit int64
+		// 从完成通知首次打开列表时另发消息，仅翻页和返回时编辑列表。
+		if arg != "" {
+			page, _ = strconv.Atoi(arg)
+			edit = ev.CallbackMsg
+		}
+		a.mu.Lock()
+		text, keys := taskList(a.ordered(ev.User), cmd, page)
+		a.mu.Unlock()
+		b.push(notice{user: ev.User, msg: edit, text: text, keys: keys})
+	case "/detail":
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		j := a.jobs[id]
+		if j == nil || j.User != ev.User {
+			send("任务不存在", nil)
+			return
+		}
+		keys := taskKeys(j)
+		var edit int64
+		if len(fields) == 4 && (fields[2] == "/history" || fields[2] == "/tasks") {
+			if page, err := strconv.Atoi(fields[3]); err == nil && page > 0 {
+				keys = append(keys, [][2]string{{"返回列表", fmt.Sprintf("%s %d", fields[2], page)}})
+				edit = ev.CallbackMsg
+			}
+		}
+		b.push(notice{user: ev.User, msg: edit, text: progressAt(j, now(), cfg.Interval), keys: keys})
+	case "/xuse", "/skip", "/copy", "/fill", "/retry", "/cancel", "/force":
+		if id > 0 {
 			if err := a.action(id, ev.User, cmd[1:]); err != nil {
 				send(err.Error(), nil)
 			}
@@ -137,11 +166,7 @@ func (a *App) message(b *Bot, ev event) {
 		defer a.mu.Unlock()
 		var keys buttons
 		for _, j := range a.ordered(ev.User) {
-			if cmd == "/detail" && id == j.ID {
-				send(progress(j), taskKeys(j))
-				return
-			}
-			if cmd == "/detail" || j.done() != (cmd == "/history" || cmd == "/retry") {
+			if j.done() != (cmd == "/retry") {
 				continue
 			}
 			if cmd == "/retry" && (j.State == "completed" || j.State == "skipped") {
@@ -219,7 +244,23 @@ func fileLines(j *Task, start, limit int, full bool) string {
 	return strings.Join(lines, "\n")
 }
 
-func progress(j *Task) string {
+func transferBar(j *Task, got, total, timestamp int64, interval int) string {
+	if total > 0 {
+		percent := min(100, 100*float64(got)/float64(total))
+		n := int(percent / 5)
+		return fmt.Sprintf("\n%s%s %.1f%%\n%s / %s", strings.Repeat("█", n), strings.Repeat("░", 20-n), percent, size(got), size(total))
+	}
+	// 未知总量时按刷新周期左右移动，不推算百分比。
+	frame := int(max(0, timestamp-j.Started) / int64(max(1, interval)) % 8)
+	pos := 4 * min(frame, 8-frame)
+	label := "已下载"
+	if j.State == "uploading" {
+		label = "已传输"
+	}
+	return fmt.Sprintf("\n%s████%s\n%s %s", strings.Repeat("░", pos), strings.Repeat("░", 16-pos), label, size(got))
+}
+
+func progressAt(j *Task, timestamp int64, interval int) string {
 	if j.State == "naming" && j.Prompt != nil {
 		return j.promptText()
 	}
@@ -228,22 +269,21 @@ func progress(j *Task) string {
 	if j.State == "xconfirm" {
 		return text + "\n" + j.Link + "\n公开访问未能获取媒体。是否使用你绑定的 X 账号重试？仅本任务有效，24 小时未选择将取消。共享目录中的文件对其他使用者可见。"
 	}
-	if delay := j.Next - now(); j.State == "waiting" && delay > 0 {
+	if delay := j.Next - timestamp; j.State == "waiting" && delay > 0 {
 		text += fmt.Sprintf("\n%d 秒后重试", delay)
 	}
 	if c := j.Conflict; c != nil && j.State == "decision" {
 		return text + fmt.Sprintf("\n共 %d 个文件 · 已存在 %d 个 · 缺少 %d 个\n已有位置 %s\n上次保存 %s UTC\n请在 24 小时内选择处理方式。", len(j.Items), c.Existing, len(j.Items)-c.Existing, fileutil.Shorten(c.Directory, 300), time.Unix(c.At, 0).UTC().Format("2006-01-02 15:04"))
 	}
-	if len(j.Items) > 0 {
+	if len(j.Items) == 1 {
+		text += "\n📄 " + j.Items[0].Name
+	} else if len(j.Items) > 1 {
 		text += fmt.Sprintf("\n📦 %d/%d 个文件", count, len(j.Items))
 	}
-	if !j.done() && len(j.Items) > 0 {
-		if total > 0 {
-			n := min(20, int(got*20/total))
-			text += fmt.Sprintf("\n%s%s %.1f%%\n%s / %s", strings.Repeat("█", n), strings.Repeat("░", 20-n), min(100, 100*float64(got)/float64(total)), size(got), size(total))
-		} else if got > 0 {
-			text += "\n已下载 " + size(got)
-		}
+	if len(j.Items) > 0 && (j.State == "downloading" || j.State == "uploading") {
+		text += transferBar(j, got, total, timestamp, interval)
+	}
+	if !j.done() && len(j.Items) > 1 {
 		start := max(0, min(j.Current-4, len(j.Items)-10))
 		text += "\n\n" + fileLines(j, start, 10, false)
 		if len(j.Items) > 10 {
@@ -273,9 +313,7 @@ func progress(j *Task) string {
 				videos++
 			}
 		}
-		if len(j.Items) == 1 {
-			text += "\n📄 " + j.Items[0].Name
-		} else if photos+videos > 0 {
+		if len(j.Items) > 1 && photos+videos > 0 {
 			text += fmt.Sprintf("\n图片 %d · 视频 %d", photos, videos)
 		}
 		text += fmt.Sprintf("\n成功 %d · 失败 %d · 跳过 %d\n已保存 %s", success, failed, skipped, size(transferred))
@@ -292,13 +330,13 @@ func progress(j *Task) string {
 	if j.Started > 0 {
 		end := j.Finished
 		if end == 0 {
-			end = now()
+			end = timestamp
 		}
 		elapsed := max(int64(1), end-j.Started)
-		text += fmt.Sprintf("\n耗时 %s", time.Duration(elapsed)*time.Second)
+		text += fmt.Sprintf("\n⏱ 耗时 %s", time.Duration(elapsed)*time.Second)
 		if j.Speed > 0 {
-			text += " · " + size(j.Speed) + "/s"
-			if total > got {
+			text += " · ⚡ " + size(j.Speed) + "/s"
+			if !j.done() && total > got {
 				text += fmt.Sprintf("\n预计剩余 %s", time.Duration((total-got)/j.Speed)*time.Second)
 			}
 		} else if j.done() && transferred > 0 {
@@ -400,5 +438,5 @@ func (a *App) notify(j *Task, force bool) {
 	if a.bridge == nil {
 		return
 	}
-	a.bridge.push(notice{reply: j.replyID(), id: j.ID, user: j.User, msg: j.Notify, text: progress(j), keys: taskKeys(j), force: force, interval: time.Duration(a.cfg.Interval) * time.Second})
+	a.bridge.push(notice{reply: j.replyID(), id: j.ID, user: j.User, msg: j.Notify, text: progressAt(j, now(), a.cfg.Interval), keys: taskKeys(j), force: force, interval: time.Duration(a.cfg.Interval) * time.Second})
 }

@@ -162,6 +162,12 @@ func resolve(ctx context.Context, link, proxy string, s *xSession) ([]xmedia.Med
 		m := xmedia.Medium{Name: fmt.Sprintf("X_%s_%02d.mp4", path.Base(link), i), URL: link, Caption: meta.Description}
 		if len(meta.Entries) > 0 {
 			m.Index = i
+			if strings.TrimSpace(m.Caption) == "" {
+				var entry struct{ Description string }
+				if json.Unmarshal(meta.Entries[i-1], &entry) == nil {
+					m.Caption = entry.Description
+				}
+			}
 		}
 		out = append(out, m)
 	}

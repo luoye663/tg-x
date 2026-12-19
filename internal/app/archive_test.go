@@ -172,25 +172,25 @@ func TestLegacyTasksStayFlat(t *testing.T) {
 
 func TestProgressGroupAndDetails(t *testing.T) {
 	j := &Task{ID: 20, State: "downloading", Current: 1, Bytes: 20, Items: []transfer.Item{{Name: "a.jpg", Size: 10, Path: "a.jpg"}, {Name: "movie.mp4", Size: 90}, {Name: "next.jpg", Size: 100}}}
-	p := progress(j)
+	p := progressAt(j, now(), 5)
 	for _, s := range []string{"15.0%", "22.2%", "✅ 01.", "⬇️ 02.", "⏳ 03."} {
 		if !strings.Contains(p, s) {
 			t.Fatalf("missing %s in %s", s, p)
 		}
 	}
 	j.Items[2].Size = 0
-	if strings.Contains(progress(j), "█") {
-		t.Fatal("unknown total produced percentage")
+	if p := progressAt(j, 5, 5); !strings.Contains(p, "░░░░████░░░░░░░░░░░░") || !strings.Contains(p, "已下载 30.0 B") || strings.Contains(p, "15.0%") {
+		t.Fatal(p)
 	}
 	for range 20 {
 		j.Items = append(j.Items, transfer.Item{Name: strings.Repeat("🌅", 110), Error: strings.Repeat("超时", 130)})
 	}
-	if len(progress(j)) >= 4096 || len(fileLines(j, 0, 8, true)) >= 4096 {
+	if len(progressAt(j, now(), 5)) >= 4096 || len(fileLines(j, 0, 8, true)) >= 4096 {
 		t.Fatal("message too long")
 	}
 	j.State = "partial"
 	j.Bytes = 0
-	if p := progress(j); !strings.Contains(p, "部分成功") || strings.Contains(p, "下载完成") {
+	if p := progressAt(j, now(), 5); !strings.Contains(p, "部分成功") || strings.Contains(p, "下载完成") {
 		t.Fatal(p)
 	}
 }
@@ -318,7 +318,7 @@ exit 5
 	}
 	a.personal(1, []string{"x", "auto"})
 	must(t, a.download(t.Context(), j, cfg))
-	if len(j.Items) != 1 || j.Items[0].Size != 5 || j.Title != "登录可见" || j.Dir != "media/a" {
+	if len(j.Items) != 1 || j.Items[0].Size != 5 || j.Title != "登录可见" || j.Items[0].Name != "登录可见.mp4" || j.Items[0].Key != "x:X_42_01.mp4" || j.Dir != "media/a" {
 		t.Fatal(j)
 	}
 	if dirs, _ := os.ReadDir(path.Join(a.data, "x-work")); len(dirs) != 0 {
@@ -488,7 +488,7 @@ exit 1
 			if strings.Contains(n.text, "下载完成") {
 				a.mu.Lock()
 				defer a.mu.Unlock()
-				if j := a.jobs[1]; j.Attempts != 1 || len(j.Items) != 1 || j.Items[0].Size != 5 {
+				if j := a.jobs[1]; j.Attempts != 1 || len(j.Items) != 1 || j.Items[0].Size != 5 || j.Items[0].Name != "X_42_01.mp4" {
 					t.Fatal(j)
 				}
 				return
@@ -542,5 +542,61 @@ func TestXConfirmationRestartAndExpiry(t *testing.T) {
 	b.expireDecisions()
 	if j.State != "cancelled" || j.XApproved {
 		t.Fatal(j)
+	}
+}
+
+func TestXTitleSnapshotAndOverrides(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	c := a.cfg
+	for _, n := range []int{4, 101} {
+		c.XTitleMaxLength = n
+		if a.configure(c) == nil {
+			t.Fatal(n)
+		}
+	}
+	c.XTitleMaxLength = 5
+	must(t, a.configure(c))
+	id, err := a.create(1, "https://x.com/i/status/42", nil, false)
+	must(t, err)
+	c = a.cfg
+	c.XTitleMaxLength = 100
+	must(t, a.configure(c))
+	must(t, a.loadTasks())
+	j := a.jobs[id]
+	j.Items = []transfer.Item{
+		{Name: "X_42_01.jpg", Original: "X_42_01.jpg", Generated: true, Caption: "https://t.co/demo\n海边🌅日落与晚霞"},
+		{Name: "X_42_02.mp4", Original: "X_42_02.mp4", Generated: true},
+	}
+	j.Policy.Ask = "ask"
+	if !j.askName() || j.Prompt.Default != "海边🌅日落_01.jpg 等 2 项" {
+		t.Fatal(j.Prompt)
+	}
+	j.naming()
+	if j.folder() != "海边🌅日落" || j.Items[1].Name != "海边🌅日落_02.mp4" || j.nameCandidate("original") != "X_42_01.jpg 等 2 项" {
+		t.Fatal(j)
+	}
+	j.Policy.File = "source"
+	if got := j.nameCandidate("default"); got != "X_42_01.jpg 等 2 项" {
+		t.Fatal(got)
+	}
+	j.Choice = NameChoice{Mode: "file", Text: "不受限制的名称"}
+	j.naming()
+	if j.Items[0].Name != "不受限制的名称_01.jpg" {
+		t.Fatal(j.Items)
+	}
+}
+
+func TestXPlaylistCaptionFallback(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.WriteFile(path.Join(dir, "gallery-dl"), []byte("#!/bin/sh\nexit 1\n"), 0700))
+	must(t, os.WriteFile(path.Join(dir, "yt-dlp"), []byte(`#!/bin/sh
+echo '{"entries":[{"description":"海边日落"},{}]}'
+`), 0700))
+	t.Setenv("PATH", dir)
+	items, err := resolve(t.Context(), "https://x.com/i/status/42", "", &xSession{ctx: t.Context(), dir: dir})
+	must(t, err)
+	if len(items) != 2 || items[0].Caption != "海边日落" || items[1].Index != 2 {
+		t.Fatal(items)
 	}
 }

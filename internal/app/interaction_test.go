@@ -222,3 +222,64 @@ func TestXProxyRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskListNavigation(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	for id := int64(1); id <= 9; id++ {
+		a.jobs[id] = &Task{ID: id, User: 1, Source: "Telegram", State: "completed", Items: []transfer.Item{{Name: strings.Repeat("长", 90) + ".mp4"}}}
+	}
+	a.jobs[1].Items = sampleAlbum()
+	a.jobs[1].Title = "海边相册"
+	a.jobs[10] = &Task{ID: 10, User: 2, State: "completed", Items: []transfer.Item{{Name: "private.txt"}}}
+	a.jobs[11] = &Task{ID: 11, User: 1, Source: "X", Link: "https://x.com/i/status/42", State: "resolving"}
+	b := &Bot{out: make(chan notice, 1)}
+	click := func(cmd string) notice {
+		a.message(b, event{User: 1, Text: cmd, CallbackMsg: 99})
+		select {
+		case n := <-b.out:
+			return n
+		default:
+			t.Fatal("未收到列表响应", cmd)
+			return notice{}
+		}
+	}
+	first := click("/history")
+	if first.msg != 0 || !strings.Contains(first.text, "共 9 条 · 第 1/2 页") || strings.Contains(first.text, "private") || !strings.Contains(first.text, "…") || first.keys[0][0][1] != "/detail 9 /history 1" {
+		t.Fatal(first)
+	}
+	last := click(first.keys[2][0][1])
+	if last.msg != 99 || !strings.Contains(last.text, "海边相册 · 共 2 个文件") || last.keys[1][0][1] != "/history 1" {
+		t.Fatal(last)
+	}
+	detail := click(last.keys[0][0][1])
+	if detail.msg != 99 || !strings.Contains(detail.text, "#1 · 下载完成") || click(detail.keys[len(detail.keys)-1][0][1]).text != last.text {
+		t.Fatal(detail)
+	}
+	if click("/history 9999").text != last.text || click("/detail 10 /history 1").text != "任务不存在" {
+		t.Fatal("页码或权限校验错误")
+	}
+	if n := click("/tasks"); !strings.Contains(n.text, "X 帖子 42") || n.keys[0][0][1] != "/detail 11 /tasks 1" {
+		t.Fatal(n)
+	}
+	delete(a.jobs, 11)
+	if !strings.Contains(click("/tasks 1").text, "暂时没有") {
+		t.Fatal("空列表")
+	}
+}
+
+func TestWaitingBar(t *testing.T) {
+	j := &Task{State: "downloading", Started: 100, Bytes: 1024, Speed: 128, Items: []transfer.Item{{Name: "demo.mp4"}}}
+	for _, step := range []int64{0, 1, 4, 7, 8} {
+		text := progressAt(j, 100+step*3, 3)
+		pos := 4 * min(step, 8-step)
+		bar := strings.Repeat("░", int(pos)) + "████" + strings.Repeat("░", int(16-pos))
+		if !strings.Contains(text, bar) || strings.ContainsAny(text, "%") || strings.Contains(text, "预计剩余") || !strings.Contains(text, "已下载 1.0 KB") || !strings.Contains(text, "耗时") {
+			t.Fatal(text)
+		}
+	}
+	j.State = "completed"
+	if strings.Contains(progressAt(j, 130, 3), "████") {
+		t.Fatal("终态仍在等待")
+	}
+}

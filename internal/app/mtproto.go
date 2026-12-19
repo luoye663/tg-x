@@ -315,7 +315,7 @@ func (a *App) connect(parent context.Context, c config.Config) error {
 			return nil
 		}
 		remember(e, p.UserID)
-		a.message(b, event{User: up.UserID, Text: string(up.Data)})
+		a.message(b, event{User: up.UserID, CallbackMsg: int64(up.MsgID), Text: string(up.Data)})
 		_, err := client.API().MessagesSetBotCallbackAnswer(call, &tg.MessagesSetBotCallbackAnswerRequest{QueryID: up.QueryID})
 		return err
 	})

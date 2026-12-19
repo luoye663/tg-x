@@ -50,6 +50,9 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   await hash.fill("");
   await button("显示 Bot Token").click();
   await expect(token).toHaveJSProperty("type", "text");
+  const titleLimit = page.getByLabel("X 标题最大长度（字符）");
+  await expect(titleLimit).toHaveValue("40");
+  await titleLimit.fill("25");
   await page.getByLabel("自动重试次数").fill("0");
   await page.getByLabel("重试间隔（秒）").fill("45");
   await proxy.fill(address);
@@ -64,6 +67,7 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   await button("保存设置").click();
   await expect(page.getByText("配置已保存")).toBeVisible();
   await page.reload();
+  await expect(titleLimit).toHaveValue("25");
   await expect(proxy).toHaveValue(address);
   await expect(proxy).toHaveJSProperty("type", "text");
   await expect(token).toHaveJSProperty("type", "password");
@@ -152,7 +156,10 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   await button("解除绑定").click();
   await expect(page.getByText("未绑定", { exact: true })).toBeVisible();
   await button("关闭").click();
+  await page.evaluate(() => localStorage.setItem("fileStore", "deleted"));
   await nav("文件管理");
+  await expect(page.getByLabel("切换存储")).toHaveValue("");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("fileStore"))).toBeNull();
   await page.locator("input[type=file]").setInputFiles({
     name: "notes.txt",
     mimeType: "text/plain",
@@ -210,6 +217,13 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
     await page
       .getByLabel("切换存储")
       .selectOption({ label: "远程收藏 · WEBDAV" });
+    const store = page.getByLabel("切换存储");
+    const selected = await store.inputValue();
+    await nav("回收站");
+    await nav("文件管理");
+    await expect(store).toHaveValue(selected);
+    await page.reload();
+    await expect(store).toHaveValue(selected);
     await page
       .locator("input[type=file]")
       .setInputFiles({

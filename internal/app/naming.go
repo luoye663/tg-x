@@ -52,12 +52,7 @@ func (j *Task) askName() bool {
 	if j.Policy.Ask != "ask" || j.Choice.Mode != "" || len(j.Items) == 0 || j.Dir != "" {
 		return false
 	}
-	for _, it := range j.Items {
-		if c := fileutil.Caption(it.Caption); c != "" {
-			j.Title = c
-			break
-		}
-	}
+	j.readTitle()
 	if j.Title == "" {
 		return false
 	}

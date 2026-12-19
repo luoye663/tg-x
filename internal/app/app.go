@@ -129,7 +129,7 @@ func openApp(data, root string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{localStorage: localStorage{r}, data: data, root: r, db: db, cfg: config.Config{Defaults: config.DefaultPreferences(), Parallel: 3, PerUser: 1, Interval: 5, RetryCount: 3, RetryInterval: 6, ReserveMB: 1024, Users: []config.User{}, Stores: []config.Storage{}}, sessions: map[string]time.Time{}, loginLock: make(chan struct{}, 1), jobs: map[int64]*Task{}, running: map[int64]context.CancelFunc{}, status: "未配置"}
+	a := &App{localStorage: localStorage{r}, data: data, root: r, db: db, cfg: config.Config{Defaults: config.DefaultPreferences(), Parallel: 3, PerUser: 1, Interval: 5, XTitleMaxLength: 40, RetryCount: 3, RetryInterval: 6, ReserveMB: 1024, Users: []config.User{}, Stores: []config.Storage{}}, sessions: map[string]time.Time{}, loginLock: make(chan struct{}, 1), jobs: map[int64]*Task{}, running: map[int64]context.CancelFunc{}, status: "未配置"}
 	if err = a.initVault(); err != nil {
 		a.close()
 		return nil, err
@@ -220,6 +220,9 @@ func (a *App) configure(c config.Config) error {
 	}
 	if c.Parallel < 1 || c.Parallel > 16 || c.PerUser < 1 || c.PerUser > c.Parallel || c.Interval < 3 || c.Interval > 8 || c.ReserveMB < 0 || c.ReserveMB > 1<<30 {
 		return errors.New("请检查并发数、预留空间和更新间隔")
+	}
+	if c.XTitleMaxLength < 5 || c.XTitleMaxLength > 100 {
+		return errors.New("X 标题最大长度应为 5–100 个字符")
 	}
 	if c.RetryCount < 0 || c.RetryCount > 20 || c.RetryInterval < 1 || c.RetryInterval > 86400 {
 		return errors.New("自动重试次数应为 0–20 次，重试间隔应为 1–86400 秒")

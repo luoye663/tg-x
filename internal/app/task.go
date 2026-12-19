@@ -27,6 +27,7 @@ type Task struct {
 	Prompt                                     *NamePrompt
 	Choice                                     NameChoice
 	Policy                                     config.Preferences
+	XTitleMaxLength                            int
 	Title, Dir                                 string
 	Conflict                                   *Conflict
 	CollectUntil                               int64
@@ -206,6 +207,7 @@ func (a *App) submit(ev event, force bool) (int64, error) {
 		}
 		j.Link = url
 		j.Source = "X"
+		j.XTitleMaxLength = a.cfg.XTitleMaxLength
 		j.Items = []transfer.Item{}
 	}
 	res, e := a.db.Exec("INSERT INTO tasks(body) VALUES(?)", encode(j))
@@ -648,7 +650,8 @@ func (a *App) download(ctx context.Context, j *Task, c config.Config) error {
 				return fmt.Errorf("%w，帖子媒体列表已变化，请重新提交", transfer.ErrPermanent)
 			}
 			if i >= len(j.Items) {
-				j.Items = append(j.Items, transfer.Item{Name: m.Name, Original: m.Name, Caption: m.Caption, Key: "x:" + m.Name})
+				// X 编号用于去重和手动保留原名。升级前提交的任务没有长度快照，继续按旧规则命名。
+				j.Items = append(j.Items, transfer.Item{Name: m.Name, Original: m.Name, Generated: j.XTitleMaxLength > 0, Caption: m.Caption, Key: "x:" + m.Name})
 			}
 		}
 		err = a.persist(j)

@@ -54,16 +54,24 @@ func (j *Task) displayDir() string {
 	return j.Target.Name
 }
 
-func (j *Task) naming() {
-	if j.Policy.Group == "" {
-		return
-	}
+// 询问预览和实际归档共用创建任务时的长度设置。旧任务没有快照，沿用原规则。
+func (j *Task) readTitle() {
 	for _, it := range j.Items {
 		if c := fileutil.Caption(it.Caption); c != "" {
+			if n := j.XTitleMaxLength; j.Source == "X" && n > 0 && len([]rune(c)) > n {
+				c = strings.TrimRight(string([]rune(c)[:n]), " ._")
+			}
 			j.Title = c
 			break
 		}
 	}
+}
+
+func (j *Task) naming() {
+	if j.Policy.Group == "" {
+		return
+	}
+	j.readTitle()
 	multi := len(j.Items) > 1
 	for i := range j.Items {
 		it := &j.Items[i]
@@ -90,6 +98,8 @@ func (j *Task) naming() {
 			}
 		case j.Choice.Mode == "caption" || j.Choice.Mode == "file" || j.Choice.Mode == "both":
 			base = title
+		case j.Policy.File == "source" && j.Source == "X" && it.Original != "":
+			base = strings.TrimSuffix(it.Original, ext)
 		case j.Policy.File == "source" && j.Source == "Telegram":
 			base = fmt.Sprintf("telegram_%d", it.Message)
 		case title != "" && (j.Policy.File == "caption" || j.Policy.File == "original" && it.Generated):

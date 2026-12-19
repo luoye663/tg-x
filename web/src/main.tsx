@@ -35,6 +35,8 @@ import {
   Button,
   Toast,
   type State,
+  readPreference,
+  savePreference,
 } from "./common";
 import { Dashboard, Tasks } from "./tasks";
 import { Files, Trash } from "./files";
@@ -79,7 +81,7 @@ function Console() {
   const [page, show] = useState(current),
     [expanded, expand] = useState(false),
     [live, setLive] = useState(false);
-  const [dark, theme] = useState(localStorage.theme === "dark");
+  const [dark, theme] = useState(() => readPreference("theme") === "dark");
   const { data: s, error } = useQuery({
     queryKey: ["state"],
     queryFn: () => api<State>("/state"),
@@ -87,7 +89,7 @@ function Console() {
   });
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
-    localStorage.theme = dark ? "dark" : "light";
+    savePreference("theme", dark ? "dark" : "light");
   }, [dark]);
   useEffect(() => {
     const navigate = () => show(current());

@@ -40,6 +40,8 @@ import {
   toast,
   type Task,
   type Store,
+  readPreference,
+  savePreference,
 } from "./common";
 type Entry = {
   Name: string;
@@ -191,9 +193,13 @@ const actions = {
   trash: "移入回收站",
 };
 export function Files({ stores }: { stores: Store[] }) {
-  const [id, choose] = useState("");
+  const [id, choose] = useState(() => readPreference("fileStore"));
   const remotes = stores.filter((s) => s.Type !== "local");
   const current = remotes.some((s) => s.ID === id) ? id : "";
+  useEffect(() => {
+    if (id !== current) choose(current);
+    savePreference("fileStore", current);
+  }, [id, current]);
   return (
     <StorageContext.Provider value={current}>
       <Browser
@@ -222,7 +228,7 @@ function Browser({ selectStore }: { selectStore: React.ReactNode }) {
     [query, search] = useState(""),
     [kind, filter] = useState(""),
     [grid, toggle] = useState(
-      () => localStorage.getItem("fileView") !== "list",
+      () => readPreference("fileView") !== "list",
     ),
     [sort, order] = useState("Name"),
     [selected, select] = useState<Entry[]>([]),
@@ -393,7 +399,7 @@ function Browser({ selectStore }: { selectStore: React.ReactNode }) {
                 size="icon"
                 aria-label="切换视图"
                 onClick={() => {
-                  localStorage.setItem("fileView", grid ? "list" : "grid");
+                  savePreference("fileView", grid ? "list" : "grid");
                   toggle(!grid);
                 }}
               >

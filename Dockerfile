@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build test "$(go env GOARCH)" = am
 
 FROM rclone/rclone:1.73.2 AS rclone
 FROM python:3.12-slim-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg chromium && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt && yt-dlp --version && gallery-dl --version
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone

@@ -353,6 +353,25 @@ function SecretField({
   );
 }
 
+const webFlags = [
+  ["Enabled", "启用网页解析"],
+  ["Dynamic", "轻量解析无结果时启动 Chromium"],
+  ["Manual", "允许手动深度解析"],
+  ["Auto", "单个媒体自动下载"],
+  ["Preview", "按需生成截图"],
+  ["Video", "视频"],
+  ["Audio", "音频"],
+  ["Images", "图片"],
+] as const;
+const webLimits = [
+  ["LightSeconds", "轻量解析超时（秒）", 5, 180],
+  ["BrowserSeconds", "深度解析超时（秒）", 5, 180],
+  ["Browsers", "浏览器最大并发", 1, 4],
+  ["Limit", "每页候选媒体上限", 1, 200],
+  ["Hours", "等待选择（小时）", 1, 168],
+  ["Height", "默认画质上限（P，0 为最高）", 0, 8640],
+] as const;
+
 export function Settings({ s }: { s: State }) {
   const settings = useQuery({
     queryKey: ["settings", s.config.Version],
@@ -379,7 +398,9 @@ export function Settings({ s }: { s: State }) {
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
-          const next = { ...c, Defaults: readPrefs(data) };
+          const next = { ...c, Web: { ...c.Web }, Defaults: readPrefs(data) };
+          for (const [key] of webFlags) next.Web[key] = data.has("web" + key);
+          for (const [key] of webLimits) next.Web[key] = Number(data.get("web" + key));
           for (const k of [
             "Parallel",
             "PerUser",
@@ -443,6 +464,24 @@ export function Settings({ s }: { s: State }) {
         </Card>
         <Card className="p-6">
           <ArchiveSettings prefs={c.Defaults} />
+        </Card>
+        <Card className="p-6 space-y-5">
+          <h2><Settings2 />网页媒体解析</h2>
+          <small>默认先检查直链、页面内容和 yt-dlp 结果。关闭 Chromium 后只使用轻量解析，手动深度解析也会停用。</small>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {webFlags.map(([key, label]) => (
+              <label key={key}>
+                <input type="checkbox" name={"web" + key} defaultChecked={c.Web[key]} /> {label}
+              </label>
+            ))}
+          </div>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {webLimits.map(([key, label, min, max]) => (
+              <Field key={key} label={label}>
+                <Input type="number" name={"web" + key} min={min} max={max} defaultValue={c.Web[key]} required />
+              </Field>
+            ))}
+          </div>
         </Card>
         <Card className="p-6 space-y-5">
           <h2>

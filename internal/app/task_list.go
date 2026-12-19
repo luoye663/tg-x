@@ -12,6 +12,9 @@ import (
 
 func listTitle(j *Task) string {
 	if len(j.Items) == 0 {
+		if j.Web != nil {
+			return webOrigin(j.Link) + " " + fileutil.Shorten(j.Web.Title, 90)
+		}
 		if j.Source == "X" {
 			return "X 帖子 " + path.Base(j.Link)
 		}
@@ -36,7 +39,8 @@ func listTitle(j *Task) string {
 }
 
 var listIcons = map[string]string{
-	"completed": "✅", "failed": "❌", "partial": "⚠️", "skipped": "⏭", "cancelled": "⛔",
+	"media_select": "🎬",
+	"completed":    "✅", "failed": "❌", "partial": "⚠️", "skipped": "⏭", "cancelled": "⛔",
 	"downloading": "⬇️", "uploading": "☁️", "verifying": "🔎", "processing": "💾",
 }
 

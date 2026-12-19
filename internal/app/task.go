@@ -19,10 +19,12 @@ import (
 
 	"tg-x/internal/config"
 	"tg-x/internal/transfer"
+	"tg-x/internal/webmedia"
 	"tg-x/internal/xmedia"
 )
 
 type Task struct {
+	Web                                        *WebTask `json:",omitempty"`
 	remoteSizes                                map[string]int64
 	Prompt                                     *NamePrompt
 	Choice                                     NameChoice
@@ -67,6 +69,14 @@ func (j Task) totals() (int64, int64, int) {
 }
 
 func (j Task) clone() Task {
+	if j.Web != nil {
+		j.Link = webOrigin(j.Link)
+		if j.State == "media_select" {
+			j.Web = j.Web.public()
+		} else {
+			j.Web = nil
+		}
+	}
 	j.Items = slices.Clone(j.Items)
 	for i := range j.Items {
 		j.Items[i].Status, j.Items[i].Bytes = j.itemStatus(i)
@@ -128,7 +138,7 @@ func (a *App) loadTasks() error {
 			a.root.RemoveAll(workdir(j.ID))
 			j.State = "cancelled"
 			j.Finished = now()
-		} else if !j.done() && j.State != "decision" && j.State != "naming" && j.State != "xconfirm" {
+		} else if !j.done() && j.State != "decision" && j.State != "naming" && j.State != "xconfirm" && j.State != "media_select" {
 			j.State = "queued"
 			j.Speed = 0
 			j.Bytes = 0
@@ -201,13 +211,18 @@ func (a *App) submit(ev event, force bool) (int64, error) {
 		j.CollectUntil = time.Now().Add(2 * time.Second).UnixMilli()
 	}
 	if len(items) == 0 {
-		url, ok := xmedia.PostURL(link)
-		if !ok {
-			return 0, errors.New("请发送文件或有效的 X / Twitter 帖子链接")
+		link = strings.TrimSpace(link)
+		if post, ok := xmedia.PostURL(link); ok {
+			j.Link, j.Source, j.XTitleMaxLength = post, "X", a.cfg.XTitleMaxLength
+		} else if webmedia.Valid(link) {
+			cfg := a.cfg.Web
+			if !cfg.Enabled || ev.Deep && (!cfg.Dynamic || !cfg.Manual) {
+				return 0, errors.New("网页解析或手动深度解析已关闭")
+			}
+			j.Link, j.Source, j.Web = link, "Web", &WebTask{Manual: ev.Deep}
+		} else {
+			return 0, errors.New("请发送文件、X 帖子或有效的公网网页链接")
 		}
-		j.Link = url
-		j.Source = "X"
-		j.XTitleMaxLength = a.cfg.XTitleMaxLength
 		j.Items = []transfer.Item{}
 	}
 	res, e := a.db.Exec("INSERT INTO tasks(body) VALUES(?)", encode(j))
@@ -308,6 +323,7 @@ func (a *App) action(id, owner int64, action string) error {
 	} else {
 		*original = *j
 		if j.State == "cancelled" || j.State == "skipped" {
+			j.clearWebCache()
 			a.root.RemoveAll(workdir(j.ID))
 		}
 	}
@@ -357,7 +373,7 @@ func (a *App) snapshot() M {
 			failed++
 		case "queued", "waiting":
 			queued++
-		case "decision", "naming", "xconfirm":
+		case "decision", "naming", "xconfirm", "media_select":
 			decisions++
 		case "cancelled", "skipped":
 		default:
@@ -379,6 +395,7 @@ func (a *App) snapshot() M {
 }
 
 func (a *App) taskRoutes(p chi.Router) {
+	a.mediaRoutes(p)
 	p.Get("/tasks", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		jobs := make([]Task, 0, len(a.jobs))
@@ -393,11 +410,12 @@ func (a *App) taskRoutes(p chi.Router) {
 			User  int64
 			Link  string
 			Force bool
+			Deep  bool
 		}
 		if !read(w, r, &in) {
 			return
 		}
-		id, e := a.create(in.User, in.Link, nil, in.Force)
+		id, e := a.submit(event{User: in.User, Text: in.Link, Deep: in.Deep}, in.Force)
 		if e != nil {
 			reject(w, e)
 			return
@@ -521,6 +539,11 @@ func (a *App) scheduler(ctx context.Context) {
 						j.State = "queued"
 					case j.State == "cancelling":
 						j.State = "cancelled"
+					case errors.Is(e, errMedia):
+						j.State = "media_select"
+						j.Started = 0
+						j.Attempts--
+						j.Next = now() + int64(cfg.Web.Hours)*3600
 					case errors.Is(e, askX):
 						j.State = "xconfirm"
 						j.Started = 0
@@ -558,6 +581,7 @@ func (a *App) scheduler(ctx context.Context) {
 						}
 					}
 					if j.done() {
+						j.clearWebCache()
 						j.Finished = now()
 					}
 					if err := a.persist(j); err == nil && j.done() {
@@ -607,6 +631,16 @@ func (a *App) download(ctx context.Context, j *Task, c config.Config) error {
 		return err
 	}
 	var media []xmedia.Medium
+	if j.Source == "Web" {
+		if !c.Web.Enabled {
+			return fmt.Errorf("%w，网页解析已关闭", transfer.ErrPermanent)
+		}
+		if len(j.Items) == 0 {
+			if err := a.resolveWeb(ctx, j, c); err != nil {
+				return err
+			}
+		}
+	}
 	var auth *xSession
 	defer func() {
 		if auth != nil {
@@ -729,6 +763,8 @@ func (a *App) download(ctx context.Context, j *Task, c config.Config) error {
 					return
 				}
 				result <- bridge.fetch(task, j.User, it, tmp)
+			} else if j.Source == "Web" {
+				result <- a.getWeb(task, j, i, tmp, c)
 			} else if i < len(media) {
 				result <- a.getX(task, media[i], tmp, c.Proxy, auth)
 			} else {
@@ -835,6 +871,15 @@ func (a *App) monitor(ctx context.Context, j *Task, tmp string, reserve, prev in
 			entries, _ := fsEntries(a.root, path.Dir(tmp))
 			for _, f := range entries {
 				if strings.HasPrefix(f.Name(), path.Base(tmp)) {
+					if f.IsDir() && j.Source == "Web" {
+						tracks, _ := fsEntries(a.root, path.Join(path.Dir(tmp), f.Name()))
+						for _, track := range tracks {
+							if st, err := track.Info(); err == nil && st.Mode().IsRegular() {
+								size += st.Size()
+							}
+						}
+						continue
+					}
 					if st, e := f.Info(); e == nil {
 						size += st.Size()
 					}

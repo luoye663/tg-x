@@ -53,6 +53,9 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   const titleLimit = page.getByLabel("X 标题最大长度（字符）");
   await expect(titleLimit).toHaveValue("40");
   await titleLimit.fill("25");
+  await expect(page.getByLabel("轻量解析无结果时启动 Chromium")).toBeChecked();
+  await expect(page.getByLabel("图片", { exact: true })).not.toBeChecked();
+  await page.getByLabel("浏览器最大并发").fill("2");
   await page.getByLabel("自动重试次数").fill("0");
   await page.getByLabel("重试间隔（秒）").fill("45");
   await proxy.fill(address);
@@ -68,6 +71,7 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   await expect(page.getByText("配置已保存")).toBeVisible();
   await page.reload();
   await expect(titleLimit).toHaveValue("25");
+  await expect(page.getByLabel("浏览器最大并发")).toHaveValue("2");
   await expect(proxy).toHaveValue(address);
   await expect(proxy).toHaveJSProperty("type", "text");
   await expect(token).toHaveJSProperty("type", "password");
@@ -156,6 +160,43 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   await button("解除绑定").click();
   await expect(page.getByText("未绑定", { exact: true })).toBeVisible();
   await button("关闭").click();
+  await test.step("网页媒体选择与画质", async () => {
+    const picker = await page.context().newPage();
+    const state = await (await page.request.get("/api/v1/state")).json();
+    const web = {
+      Title: "视频合集", Version: 1, Page: 0, CanDeep: true,
+      Candidates: ["第一集", "第二集"].map((Name) => ({
+        Key: Name, Name, Kind: "视频", Format: "HLS", Heights: [1080, 720],
+        Height: 0, Selected: false, Size: 0, Duration: 60,
+      })),
+    };
+    const job = {
+      ID: 18, Source: "Web", State: "media_select", Web: web, User: 10001,
+      Items: [], Target: state.config.Stores[0], Created: 1, Next: 2000000000,
+      Bytes: 0, Finished: 0, Attempts: 0,
+    };
+    await picker.route("**/api/v1/events", (route) => route.abort());
+    await picker.route("**/api/v1/state", (route) => route.fulfill({ json: { ...state, tasks: [job] } }));
+    await picker.route("**/tasks/18/media", (route) => {
+      const { Action, Version, Index, Height } = route.request().postDataJSON();
+      expect(Version).toBe(web.Version++);
+      if (Action === "toggle") web.Candidates[Index].Selected = true;
+      if (Action === "quality") web.Candidates[Index].Height = Height;
+      if (Action === "confirm") job.State = "queued";
+      return route.fulfill({ json: true });
+    });
+    await picker.goto("/#tasks");
+    await picker.getByRole("button", { name: "选择媒体" }).click();
+    await expect(picker.getByText("下载选中 (0)")).toBeDisabled();
+    await picker.getByLabel(/第二集/).click();
+    await expect(picker.getByText("下载选中 (1)")).toBeEnabled();
+    await picker.getByLabel("媒体 2 画质").selectOption("720");
+    await expect(picker.getByLabel("媒体 2 画质")).toHaveValue("720");
+    await picker.getByText("下载选中 (1)").click();
+    await expect(picker.getByText("下载选中 (1)")).toHaveCount(0);
+    expect(web.Candidates.map((item) => item.Selected)).toEqual([false, true]);
+    await picker.close();
+  });
   await page.evaluate(() => localStorage.setItem("fileStore", "deleted"));
   await nav("文件管理");
   await expect(page.getByLabel("切换存储")).toHaveValue("");

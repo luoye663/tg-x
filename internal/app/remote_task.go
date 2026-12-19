@@ -298,6 +298,8 @@ func (a *App) transferRemote(ctx context.Context, j *Task, i int, it *transfer.I
 			go func() {
 				if j.Source == "Telegram" {
 					result <- bridge.fetch(sub, j.User, *it, tmp)
+				} else if j.Source == "Web" {
+					result <- a.getWeb(sub, j, i, tmp, c)
 				} else {
 					result <- a.getX(sub, media[i], tmp, c.Proxy, auth)
 				}

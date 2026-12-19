@@ -33,6 +33,22 @@ export type User = {
   Default: string;
 };
 export type Config = {
+  Web: {
+    Enabled: boolean;
+    Dynamic: boolean;
+    Manual: boolean;
+    Video: boolean;
+    Audio: boolean;
+    Images: boolean;
+    Auto: boolean;
+    Preview: boolean;
+    Height: number;
+    LightSeconds: number;
+    BrowserSeconds: number;
+    Browsers: number;
+    Limit: number;
+    Hours: number;
+  };
   Defaults: Prefs;
   Stores: Store[];
   Users: User[];
@@ -50,6 +66,26 @@ export type Config = {
   Version: number;
 };
 export type Task = {
+  Web?: {
+    Title: string;
+    Warning: string;
+    Page: number;
+    Version: number;
+    Deep: boolean;
+    CanDeep: boolean;
+    Preview: boolean;
+    Candidates: {
+      Key: string;
+      Name: string;
+      Kind: string;
+      Format: string;
+      Size: number;
+      Duration: number;
+      Heights: number[] | null;
+      Height: number;
+      Selected: boolean;
+    }[];
+  };
   Prompt: {
     Expires: number;
     Folder: boolean;

@@ -11,6 +11,7 @@ type User struct {
 }
 
 type Config struct {
+	Web                                           WebSettings
 	Defaults                                      Preferences
 	Users                                         []User
 	Stores                                        []Storage
@@ -19,6 +20,19 @@ type Config struct {
 	RetryCount, RetryInterval                     int
 	Hash, Token, Proxy                            string
 	Version                                       int
+}
+
+type WebSettings struct {
+	Enabled, Dynamic, Manual, Video, Audio, Images, Auto, Preview bool
+	LightSeconds, BrowserSeconds, Browsers, Limit, Hours, Height  int
+}
+
+func DefaultWeb() WebSettings {
+	return WebSettings{Enabled: true, Dynamic: true, Manual: true, Video: true, Audio: true, Auto: true, Preview: true, LightSeconds: 30, BrowserSeconds: 45, Browsers: 1, Limit: 100, Hours: 24}
+}
+
+func (settings WebSettings) Valid() bool {
+	return (!settings.Enabled || settings.Video || settings.Audio || settings.Images) && settings.LightSeconds >= 5 && settings.LightSeconds <= 180 && settings.BrowserSeconds >= 5 && settings.BrowserSeconds <= 180 && settings.Browsers >= 1 && settings.Browsers <= 4 && settings.Limit >= 1 && settings.Limit <= 200 && settings.Hours >= 1 && settings.Hours <= 168 && settings.Height >= 0 && settings.Height <= 8640
 }
 
 func (c Config) User(id int64) (User, bool) {

@@ -47,7 +47,7 @@ func (j *Task) nameCandidate(mode string) string {
 	return n
 }
 
-// 仅在相册收齐或 X 元数据解析完成后询问。决定持久化后，重试和重复确认均不再询问。
+// 媒体清单确定后再询问。决定持久化后，重试和重复确认均不再询问。
 func (j *Task) askName() bool {
 	if j.Policy.Ask != "ask" || j.Choice.Mode != "" || len(j.Items) == 0 || j.Dir != "" {
 		return false

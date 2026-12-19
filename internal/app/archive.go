@@ -102,7 +102,10 @@ func (j *Task) naming() {
 			base = strings.TrimSuffix(it.Original, ext)
 		case j.Policy.File == "source" && j.Source == "Telegram":
 			base = fmt.Sprintf("telegram_%d", it.Message)
-		case title != "" && (j.Policy.File == "caption" || j.Policy.File == "original" && it.Generated):
+		case j.Policy.File == "source" && j.Source == "Web":
+			base = fmt.Sprintf("web_%d_%02d", j.ID, i+1)
+		// 网页媒体原名常是播放器生成的编号，默认优先使用网页标题。
+		case title != "" && (j.Policy.File == "caption" || j.Policy.File == "original" && (it.Generated || j.Source == "Web")):
 			base = title
 		}
 		it.Name = fileutil.Shorten(fileutil.Filename(base), 180) + ext
@@ -119,6 +122,9 @@ func (j *Task) folder() string {
 		fallback = "X_" + path.Base(j.Link)
 	}
 	if j.Policy.Folder == "source" {
+		if j.Source == "Web" {
+			return fmt.Sprintf("Web_%d", j.ID)
+		}
 		if j.Source == "X" {
 			return fallback
 		}
@@ -370,16 +376,21 @@ func (a *App) expireDecisions() {
 		}
 		expiredX := j.State == "xconfirm" && now() >= j.Next
 		expiredConflict := j.State == "decision" && j.Conflict != nil && now() >= j.Conflict.Expires
-		if !expiredX && !expiredConflict {
+		expiredMedia := j.State == "media_select" && now() >= j.Next
+		if !expiredX && !expiredConflict && !expiredMedia {
 			continue
 		}
 		next := *j
 		next.State = "cancelled"
 		next.Error = "等待选择超过 24 小时"
+		if expiredMedia {
+			next.Error = "等待媒体选择已超时"
+		}
 		next.Conflict = nil
 		next.Finished = now()
 		if a.persist(&next) == nil {
 			*j = next
+			j.clearWebCache()
 			a.root.RemoveAll(workdir(j.ID))
 			a.notify(j, true)
 		}

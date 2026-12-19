@@ -1,6 +1,6 @@
 # TG-X
 
-将 Telegram 私聊中的文件、相册和 X 帖子保存到本地磁盘、SMB、WebDAV 或 FTP / FTPS。Go 服务通过 [gotd/td](https://github.com/gotd/td) 直接连接 MTProto，提供机器人、任务调度、SQLite 持久化和 Web API。前端使用 React 19、Tailwind CSS v4、shadcn/ui 和 TanStack Query，构建后嵌入 Go 程序。
+将 Telegram 私聊中的文件、相册、X 帖子和公开网页媒体保存到本地磁盘、SMB、WebDAV 或 FTP / FTPS。Go 服务通过 [gotd/td](https://github.com/gotd/td) 直接连接 MTProto，提供机器人、任务调度、SQLite 持久化和 Web API。前端使用 React 19、Tailwind CSS v4、shadcn/ui 和 TanStack Query，构建后嵌入 Go 程序。
 
 ## 使用 Docker Compose 部署
 
@@ -31,15 +31,30 @@ docker compose logs tg-x
 1. 在 [my.telegram.org](https://my.telegram.org) 获取 API ID、API Hash，在 [@BotFather](https://t.me/BotFather) 创建机器人并获取 Bot Token。在「系统设置」填入这三项并保存，等待状态变为「在线」。需要代理时填写 `socks5://host:port`。容器内的 localhost 指向容器自身。
 2. 在「存储管理」添加本地目录或远程存储。以下以本地目录为例。例如将「电影」映射到 `media/movies`，对应宿主机的 `./downloads/media/movies`。使用 `.` 代表根目录。保存时会创建路径、验证读写及同卷硬链接能力。
 3. 私聊机器人发送 `/start`，获取数字 ID。在「用户管理」加入这个 ID，勾选授权目录并选择默认目录。
-4. 向机器人发送或转发文件、相册，或单独发送一条 X / Twitter 帖子链接。管理员也可在网页上为已授权用户提交 X 下载任务。
+4. 向机器人发送或转发文件、相册，或单独发送一条网页、媒体直链或 X / Twitter 帖子链接。管理员也可在「下载任务 → 新建任务」为已授权用户提交链接。
 
 | 命令 | 用途 |
 | --- | --- |
 | /start、/menu、/help | 查看菜单、当前目录和帮助 |
 | /storage | 在管理员授权的目录中切换默认位置 |
+| /deep 网址 | 轻量解析后再启动 Chromium，补找动态加载的网页媒体 |
 | /settings | 设置分组、文件命名、目录命名及 X 账号使用偏好，查看账号状态 |
 | /tasks、/history | 分别查看进行中的下载任务和下载记录。每页 8 条，点击数字查看详情，点击「返回列表」回到原页 |
 | /cancel、/retry | 取消任务或重试未完成文件，可追加任务编号 |
+
+## 网页媒体下载
+
+单独发送一个公网 HTTP 或 HTTPS 链接。机器人先验证直链，普通网页使用 HTML 标签、内嵌数据和 yt-dlp 提取媒体。只有轻量解析没有找到符合设置的可用媒体，或用户指定深度解析时，才会启动 Chromium 加载页面并监听媒体请求。X 帖子继续使用专用解析流程。
+
+默认下载视频和音频，图片可在「系统设置 → 网页媒体解析」开启。支持 MP4、WebM、MOV、MKV、MP3、M4A、AAC、FLAC、OGG、WAV 以及 HLS（M3U8）和 DASH（MPD）点播。分片和独立音视频轨道先在本地暂存，再由 FFmpeg 合并。使用远程存储也需为暂存和合并预留空间。需要登录、DRM 保护和直播录制不在支持范围内。
+
+- 只有一项时自动下载，默认使用最高可用画质。关闭「单个媒体自动下载」后可先预览和选择画质。
+- 网页下载默认以网页标题命名，保留媒体扩展名。多项按列表顺序追加 `_01`、`_02` 等序号。没有可用标题时沿用媒体原名。选择「来源编号」或在命名提示中指定原名、自定义名称时，以该选择为准。
+- 多项时每页显示 8 项。点击媒体切换选择，全选、反选和清空作用于整份列表。可按需查看预览、选择画质，点击「下载选中」后按同一任务保存。管理员可在「下载任务 → 选择媒体」操作。
+- 只找到部分媒体时点击「深度解析」，保留已选项。单项已经自动下载时可另发 `/deep https://example.com/video`。等待选择不占用下载名额，重启后保留选择和截止时间，默认 24 小时后取消。
+- 默认轻量解析限时 30 秒，深度解析限时 45 秒，最多同时运行 1 个浏览器，每个网页最多列出 100 项。关闭动态解析会同时停用手动深度解析。
+
+网页请求和下载使用系统设置中的 SOCKS5 代理。服务端先解析域名并检查目标 IP，再直连或通过代理连接该 IP。请确保服务端能解析公网域名。原始链接可能带有临时签名，请限制数据目录和备份的访问权限。浏览器每次使用独立的临时配置，网页 Cookie 只在任务内存中使用。建议使用隔离的容器运行，并只授权可信用户。以 root 身份运行时 chromedp 会关闭 Chromium 自身的沙箱。
 
 ## 远程存储与文件管理
 
@@ -155,5 +170,7 @@ npm test
 浏览器测试会启动独立服务并使用临时目录。需要联网验证 X 混合帖时，在项目根目录执行 `TGX_LIVE_X=1 go test -count=1 -run TestLiveMixedPost -v ./internal/app`。在 web 目录执行 `TGX_LIVE_X=1 npm test` 可额外验证浏览器中的真实 X 下载和重复处理。常规测试使用模拟 Telegram RPC 验证大文件续传，真实机器人验收需要配置自己的凭证并从白名单账号发起私聊。
 
 安装 Rclone 后，可用 `TGX_STREAM_TEST=1 go test -race -run TestLargeWebDAVStream -count=1 -v ./internal/app` 测试 512 MiB 流式中转。测试会在本机启动独立的临时 WebDAV 服务。使用 `TGX_PROXY_TEST=1 go test -run TestXProxyRouting -count=1 -v ./internal/app` 还会检查 gallery-dl 和 yt-dlp 的实际代理连接。
+
+Docker 镜像包含网页解析依赖。手动部署时，确保 `python3 -I -m yt_dlp --version` 能读取 `requirements.txt` 中的版本，并将 `ffmpeg`、`chromium` 放入服务 PATH。缺少 Chromium 时仍可使用轻量解析。安装 Rclone 后运行 `TGX_WEB_TEST=1 go test -race -count=1 ./internal/webmedia ./internal/app`，使用本地测试网页验证动态回退、HLS、DASH、预览和 WebDAV 发布。
 
 构建镜像使用 `make image`。导出供离线 NAS 部署时执行 `docker save tg-x:local | gzip > tg-x-amd64.tar.gz`，在目标机器上用 `docker load -i tg-x-amd64.tar.gz` 导入，再用随附的 Compose 配置启动。

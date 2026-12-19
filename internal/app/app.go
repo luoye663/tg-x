@@ -130,6 +130,7 @@ func openApp(data, root string) (*App, error) {
 		return nil, err
 	}
 	a := &App{localStorage: localStorage{r}, data: data, root: r, db: db, cfg: config.Config{Defaults: config.DefaultPreferences(), Parallel: 3, PerUser: 1, Interval: 5, XTitleMaxLength: 40, RetryCount: 3, RetryInterval: 6, ReserveMB: 1024, Users: []config.User{}, Stores: []config.Storage{}}, sessions: map[string]time.Time{}, loginLock: make(chan struct{}, 1), jobs: map[int64]*Task{}, running: map[int64]context.CancelFunc{}, status: "未配置"}
+	a.cfg.Web = config.DefaultWeb()
 	if err = a.initVault(); err != nil {
 		a.close()
 		return nil, err
@@ -210,6 +211,9 @@ func (a *App) configure(c config.Config) error {
 	}
 	if c.Stores == nil {
 		c.Stores = []config.Storage{}
+	}
+	if !c.Web.Valid() {
+		return errors.New("请检查网页解析类型、超时、并发和数量限制")
 	}
 	if !c.Defaults.Valid() {
 		return errors.New("默认归档规则无效")
@@ -506,7 +510,7 @@ func (a *App) handler(assets fs.FS) http.Handler {
 			})
 			p.Get("/tools", func(w http.ResponseWriter, r *http.Request) {
 				out := map[string]bool{}
-				for _, s := range []string{"yt-dlp", "gallery-dl", "ffmpeg", "rclone"} {
+				for _, s := range []string{"yt-dlp", "gallery-dl", "ffmpeg", "rclone", "chromium"} {
 					_, e := exec.LookPath(s)
 					out[s] = e == nil
 				}

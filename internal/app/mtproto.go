@@ -17,6 +17,7 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/telegram/message/unpack"
+	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"golang.org/x/net/proxy"
@@ -52,6 +53,7 @@ type Bot struct {
 }
 
 type notice struct {
+	photo                []byte
 	user, id, msg, reply int64
 	text                 string
 	keys                 buttons
@@ -85,6 +87,14 @@ func markup(keys buttons) tg.ReplyMarkupClass {
 func (a *App) send(ctx context.Context, api *tg.Client, n notice) (int64, error) {
 	peer := &tg.InputPeerUser{UserID: n.user}
 	a.db.QueryRowContext(ctx, "SELECT hash FROM peers WHERE user=?", n.user).Scan(&peer.AccessHash)
+	if len(n.photo) > 0 {
+		file, err := uploader.NewUploader(api).FromBytes(ctx, "preview.jpg", n.photo)
+		if err != nil {
+			return 0, err
+		}
+		id, err := unpack.MessageID(api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: peer, Media: &tg.InputMediaUploadedPhoto{File: file}, Message: n.text, RandomID: n.random}))
+		return int64(id), err
+	}
 	if n.msg != 0 {
 		_, err := api.MessagesEditMessage(ctx, &tg.MessagesEditMessageRequest{Peer: peer, ID: int(n.msg), Message: n.text, ReplyMarkup: markup(n.keys), NoWebpage: true})
 		return n.msg, err

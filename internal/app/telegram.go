@@ -13,6 +13,7 @@ import (
 )
 
 type event struct {
+	Deep                                 bool
 	User, Msg, Group, Reply, CallbackMsg int64
 	Text                                 string
 	Items                                []transfer.Item
@@ -48,6 +49,17 @@ func (a *App) message(b *Bot, ev event) {
 		cmd = ""
 	}
 	switch cmd {
+	case "/deep":
+		ev.Deep, ev.Text = true, arg
+		if len(fields) != 2 {
+			send("请使用 /deep 网页链接", nil)
+			return
+		}
+		if _, err := a.submit(ev, false); err != nil {
+			send(err.Error(), menu)
+		}
+	case "/media":
+		a.mediaMessage(b, ev, id, fields)
 	case "/name":
 		if len(fields) == 3 {
 			if err := a.chooseName(id, ev.User, NameChoice{Mode: fields[2]}); err != nil {
@@ -125,7 +137,7 @@ func (a *App) message(b *Bot, ev event) {
 		}
 		send("选择默认存储目录，已提交任务不受影响。", keys)
 	case "/start", "/menu", "/help":
-		send("TG-X · 当前目录 "+u.Default+"\n\n发送或转发文件、相册，或粘贴一条 X 帖子链接即可保存。\n/settings 个人设置\n/storage 切换目录\n/tasks 下载任务\n/history 下载记录", menu)
+		send("TG-X · 当前目录 "+u.Default+"\n\n发送文件、相册、X 帖子或网页链接即可保存。\n/deep 网址 深度解析网页\n/settings 个人设置\n/storage 切换目录\n/tasks 下载任务\n/history 下载记录", menu)
 	case "/history", "/tasks":
 		page := 1
 		var edit int64
@@ -193,7 +205,7 @@ func (a *App) message(b *Bot, ev event) {
 	}
 }
 
-var states = map[string]string{"xconfirm": "等待确认使用 X 账号", "naming": "等待命名", "uploading": "远程传输中", "verifying": "校验中", "existing": "已存在", "missing": "缺失", "decision": "发现重复文件，等待选择", "skipped": "已跳过", "queued": "等待下载", "resolving": "解析中", "downloading": "正在下载", "processing": "处理中", "waiting": "等待重试", "completed": "下载完成", "partial": "部分成功", "cancelled": "已取消", "cancelling": "取消中", "failed": "下载失败"}
+var states = map[string]string{"media_select": "等待媒体选择", "xconfirm": "等待确认使用 X 账号", "naming": "等待命名", "uploading": "远程传输中", "verifying": "校验中", "existing": "已存在", "missing": "缺失", "decision": "发现重复文件，等待选择", "skipped": "已跳过", "queued": "等待下载", "resolving": "解析中", "downloading": "正在下载", "processing": "处理中", "waiting": "等待重试", "completed": "下载完成", "partial": "部分成功", "cancelled": "已取消", "cancelling": "取消中", "failed": "下载失败"}
 
 func size(n int64) string {
 	v := float64(n)
@@ -261,6 +273,17 @@ func transferBar(j *Task, got, total, timestamp int64, interval int) string {
 }
 
 func progressAt(j *Task, timestamp int64, interval int) string {
+	if j.Web != nil {
+		if j.State == "media_select" {
+			return j.mediaText()
+		}
+		if j.State == "resolving" && len(j.Items) == 0 {
+			if j.Web.Browsing {
+				return fmt.Sprintf("#%d · 正在使用 Chromium 深度解析网页…", j.ID)
+			}
+			return fmt.Sprintf("#%d · 正在轻量解析网页媒体…", j.ID)
+		}
+	}
 	if j.State == "naming" && j.Prompt != nil {
 		return j.promptText()
 	}
@@ -350,6 +373,9 @@ func progressAt(j *Task, timestamp int64, interval int) string {
 }
 
 func taskKeys(j *Task) buttons {
+	if j.State == "media_select" && j.Web != nil {
+		return j.mediaKeys()
+	}
 	if j.State == "naming" && j.Prompt != nil {
 		return j.promptKeys()
 	}

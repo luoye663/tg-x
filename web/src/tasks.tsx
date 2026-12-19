@@ -12,6 +12,7 @@ import {
   FolderDown,
   HardDrive,
   Send,
+  Globe,
   Ellipsis,
   Search,
   File,
@@ -26,6 +27,7 @@ import {
   Empty,
   Head,
   api,
+  base,
   client,
   run,
   bytes,
@@ -36,6 +38,7 @@ import {
 export const labels: Record<string, string> = {
   queued: "等待下载",
   decision: "等待选择",
+  media_select: "等待媒体选择",
   naming: "等待命名",
   xconfirm: "等待本人确认 X 账号",
   uploading: "远程传输",
@@ -52,6 +55,7 @@ export const labels: Record<string, string> = {
   cancelled: "已取消",
 };
 function title(j: Task) {
+  if (j.Web?.Title) return j.Web.Title;
   if (j.Items.length > 1)
     return (
       j.Title ||
@@ -79,14 +83,14 @@ export function NewTask({ s }: { s: State }) {
     <>
       <Button
         disabled={!users.length}
-        title={users.length ? "添加 X 帖子" : "请先设置存储并授权用户"}
+        title={users.length ? "添加网页或 X 帖子" : "请先设置存储并授权用户"}
         onClick={() => set(true)}
       >
         <Plus />
         新建任务
       </Button>
       {open && (
-        <Modal title="下载 X 帖子" close={() => set(false)}>
+        <Modal title="下载网页媒体或 X 帖子" close={() => set(false)}>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -96,20 +100,26 @@ export function NewTask({ s }: { s: State }) {
                   User: Number(d.get("user")),
                   Link: d.get("link"),
                   Force: d.has("force"),
+                  Deep: d.has("deep"),
                 });
                 set(false);
                 client.invalidateQueries({ queryKey: ["tasks"] });
               }, "已加入下载队列");
             }}
           >
-            <Field label="X / Twitter 帖子链接">
+            <Field label="网页、媒体直链或 X / Twitter 帖子链接">
               <Input
                 required
                 name="link"
                 type="url"
-                placeholder="https://x.com/…/status/…"
+                placeholder="https://example.com/video"
               />
             </Field>
+            {s.config.Web.Enabled && s.config.Web.Dynamic && s.config.Web.Manual && (
+              <label>
+                <input type="checkbox" name="deep" /> 轻量解析后继续深度解析网页
+              </label>
+            )}
             <Field label="用户与目标目录">
               <select name="user">
                 {users.map((u) => (
@@ -182,6 +192,80 @@ function ItemList({ job, detail = false }: { job: Task; detail?: boolean }) {
     </div>
   );
 }
+function MediaPicker({ job }: { job: Task }) {
+  const [busy, setBusy] = useState(false);
+  const [preview, show] = useState("");
+  const [failed, setFailed] = useState(false);
+  const web = job.Web!;
+  const offset = web.Page * 8;
+  const items = web.Candidates;
+  const selected = items.filter((item) => item.Selected);
+  const unknown = selected.filter((item) => !item.Size).length;
+  const path = `/tasks/${job.ID}/media`;
+  async function change(Action: string, Index = 0, Height = 0) {
+    setBusy(true);
+    await run(async () => {
+      await api(path, { Action, Index, Height, Version: web.Version });
+      await Promise.all(["tasks", "state"].map((key) => client.invalidateQueries({ queryKey: [key] })));
+    }, "");
+    setBusy(false);
+  }
+  return (
+    <fieldset disabled={busy} className="space-y-3 min-w-0">
+      <h2 className="break-all">{web.Title || "网页媒体"}</h2>
+      <small>{web.Deep ? "深度解析" : "轻量解析"} · 共 {items.length} 项 · {date(job.Next)} 前选择</small>
+      {web.Warning && <p>{web.Warning}</p>}
+      <div className="flex gap-2 flex-wrap">
+        <Button variant="outline" onClick={() => change("all")}>全选</Button>
+        <Button variant="outline" onClick={() => change("invert")}>反选</Button>
+        <Button variant="outline" onClick={() => change("clear")}>清空</Button>
+        {web.CanDeep && <Button variant="outline" onClick={() => change("deep")}>深度解析</Button>}
+      </div>
+      {items.slice(offset, offset + 8).map((item, pos) => {
+        const index = offset + pos;
+        const url = `${base}${path}/${index}?version=${web.Version}`;
+        return (
+          <div key={item.Key} className="rounded-lg p-3 bg-muted space-y-2">
+            <label className="break-all">
+              <input type="checkbox" checked={item.Selected} onChange={() => change("toggle", index)} />
+              {index + 1}. {item.Name}
+            </label>
+            <div className="flex gap-2 items-center flex-wrap">
+              <small>
+                {item.Kind} · {item.Format} · {item.Size ? bytes(item.Size) : "大小未知"}
+                {item.Duration > 0 && ` · ${Math.floor(item.Duration / 60)}:${String(item.Duration % 60).padStart(2, "0")}`}
+              </small>
+              {!!item.Heights?.[0] && (
+                <select aria-label={`媒体 ${index + 1} 画质`} className="max-w-40" value={item.Height}
+                  onChange={(event) => change("quality", index, Number(event.target.value))}>
+                  <option value={0}>自动最高</option>
+                  {item.Heights.filter(Boolean).map((height) => <option key={height} value={height}>{height}P</option>)}
+                </select>
+              )}
+              {web.Preview && item.Kind !== "音频" && (
+                <Button size="sm" variant="outline" onClick={() => { setFailed(false); show(preview === url ? "" : url); }}>
+                  {preview === url ? "收起预览" : "预览"}
+                </Button>
+              )}
+            </div>
+            {preview === url && (failed ? <small>无法生成预览，可继续下载</small> :
+              <img src={url} alt={item.Name} onError={() => setFailed(true)} className="rounded-lg max-h-64 mx-auto" />)}
+          </div>
+        );
+      })}
+      {items.length > 8 && <div className="row">
+        <Button disabled={!offset} variant="outline" onClick={() => change("page", offset - 8)}>上一页</Button>
+        {web.Page + 1} / {Math.ceil(items.length / 8)}
+        <Button disabled={offset + 8 >= items.length} variant="outline" onClick={() => change("page", offset + 8)}>下一页</Button>
+      </div>}
+      <div className="flex flex-wrap gap-2 items-center justify-between">
+        <small>已选 {bytes(selected.reduce((sum, item) => sum + item.Size, 0))}{unknown > 0 && ` + ${unknown} 项大小未知`}</small>
+        <Button disabled={!selected.length} onClick={() => change("confirm")}>下载选中 ({selected.length})</Button>
+      </div>
+    </fieldset>
+  );
+}
+
 export function TaskTable({ jobs }: { jobs: Task[] }) {
   const [expanded, expand] = useState(0);
   const [id, set] = useState(0),
@@ -221,7 +305,7 @@ export function TaskTable({ jobs }: { jobs: Task[] }) {
                             "square " + (t.Source === "X" ? "slate" : "")
                           }
                         >
-                          {t.Source === "X" ? <b>𝕏</b> : <Send />}
+                          {t.Source === "X" ? <b>𝕏</b> : t.Source === "Web" ? <Globe /> : <Send />}
                         </span>
                         <div>
                           <b className="block truncate max-w-[clamp(150px,20vw,380px)]">
@@ -268,7 +352,7 @@ export function TaskTable({ jobs }: { jobs: Task[] }) {
                         <span>{t.Speed ? bytes(t.Speed) + "/s" : ""}</span>
                       </div>
                       {!t.Finished &&
-                        !["decision", "naming", "xconfirm"].includes(t.State) && (
+                        !["decision", "naming", "xconfirm", "media_select"].includes(t.State) && (
                           <progress
                             className="mt-2"
                             value={total ? got : undefined}
@@ -277,7 +361,9 @@ export function TaskTable({ jobs }: { jobs: Task[] }) {
                         )}
                     </td>
                     <td>
-                      {t.State === "naming" ? (
+                      {t.State === "media_select" ? (
+                        <Button size="sm">选择媒体</Button>
+                      ) : t.State === "naming" ? (
                         <Button size="sm">选择名称</Button>
                       ) : t.State === "decision" ? (
                         <Button size="sm">选择处理方式</Button>
@@ -308,7 +394,7 @@ export function TaskTable({ jobs }: { jobs: Task[] }) {
       </div>
       {j && (
         <Modal
-          wide={j.Items.length > 1}
+          wide={j.Items.length > 1 || !!j.Web}
           title={"任务详情 #" + j.ID}
           close={() => set(0)}
         >
@@ -347,6 +433,7 @@ export function TaskTable({ jobs }: { jobs: Task[] }) {
             )}
             {j.Link && <p className="break-all text-primary">{j.Link}</p>}
             {j.Error && <p className="text-red-500">{j.Error}</p>}
+            {j.State === "media_select" && j.Web && <MediaPicker job={j} />}
             {j.State === "naming" && j.Prompt && (
               <div className="space-y-4 rounded-xl p-4 border bg-muted/50">
                 <h2>请选择保存名称</h2>

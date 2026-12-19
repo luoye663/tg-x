@@ -50,6 +50,8 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   await hash.fill("");
   await button("显示 Bot Token").click();
   await expect(token).toHaveJSProperty("type", "text");
+  await page.getByLabel("自动重试次数").fill("0");
+  await page.getByLabel("重试间隔（秒）").fill("45");
   await proxy.fill(address);
   await page.route("**/proxy/test", (route) =>
     route.fulfill({ json: { message: "测试成功" } }),
@@ -65,6 +67,8 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   await expect(proxy).toHaveValue(address);
   await expect(proxy).toHaveJSProperty("type", "text");
   await expect(token).toHaveJSProperty("type", "password");
+  await expect(page.getByLabel("自动重试次数")).toHaveValue("0");
+  await expect(page.getByLabel("重试间隔（秒）")).toHaveValue("45");
   await page.getByTitle("退出登录").click();
   await page.getByLabel("管理员密码").fill("secure-test-password");
   await button("登录").click();

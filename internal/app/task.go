@@ -431,6 +431,18 @@ func (a *App) pick() *Task {
 	return first
 }
 
+// Attempts 包含首次尝试。Telegram 限流指定的等待时间是下限。
+func retryDelay(c config.Config, attempts int, err error) int64 {
+	if attempts > c.RetryCount || errors.Is(err, noSpace) || errors.Is(err, revoked) || errors.Is(err, transfer.ErrPermanent) {
+		return 0
+	}
+	delay := int64(c.RetryInterval)
+	if d, ok := tgerr.AsFloodWait(err); ok {
+		return max(delay, int64(d/time.Second)+1)
+	}
+	return delay
+}
+
 func (a *App) scheduler(ctx context.Context) {
 	tick := time.NewTicker(300 * time.Millisecond)
 	defer tick.Stop()
@@ -510,12 +522,9 @@ func (a *App) scheduler(ctx context.Context) {
 						j.State = "completed"
 					default:
 						j.Error = e.Error()
-						if j.Attempts <= 3 && !errors.Is(e, noSpace) && !errors.Is(e, revoked) && !errors.Is(e, transfer.ErrPermanent) {
+						if delay := retryDelay(a.cfg, j.Attempts, e); delay > 0 {
 							j.State = "waiting"
-							j.Next = now() + int64(3<<j.Attempts)
-							if d, ok := tgerr.AsFloodWait(e); ok {
-								j.Next = max(j.Next, now()+int64(d/time.Second)+1)
-							}
+							j.Next = now() + delay
 						} else {
 							j.State = "failed"
 							for _, it := range j.Items {

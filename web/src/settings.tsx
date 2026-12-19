@@ -385,6 +385,8 @@ export function Settings({ s }: { s: State }) {
             "PerUser",
             "Interval",
             "ReserveMB",
+            "RetryCount",
+            "RetryInterval",
             "APIID",
           ] as const)
             next[k] = Number(data.get(k));
@@ -446,13 +448,15 @@ export function Settings({ s }: { s: State }) {
             <Settings2 />
             下载策略
           </h2>
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {(
               [
                 ["Parallel", "全局并发任务", 1, 16],
                 ["PerUser", "单用户并发任务", 1, 16],
                 ["Interval", "Telegram 进度更新间隔（秒）", 3, 8],
                 ["ReserveMB", "磁盘预留空间（MB）", 0, 1073741824],
+                ["RetryCount", "自动重试次数", 0, 20],
+                ["RetryInterval", "重试间隔（秒）", 1, 86400],
               ] as const
             ).map(([k, t, min, max]) => (
               <Field key={k} label={t}>
@@ -468,6 +472,9 @@ export function Settings({ s }: { s: State }) {
               </Field>
             ))}
           </div>
+          <small>
+            临时失败时按固定间隔重试。次数不含首次尝试，设为 0 可关闭自动重试。Telegram 要求等待更久时以限流时间为准。
+          </small>
         </Card>
         <Card className="p-6 space-y-5">
           <div className="row">

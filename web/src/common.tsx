@@ -40,6 +40,8 @@ export type Config = {
   PerUser: number;
   Interval: number;
   ReserveMB: number;
+  RetryCount: number;
+  RetryInterval: number;
   APIID: number;
   Token: string;
   Hash: string;

@@ -220,6 +220,9 @@ func progress(j *Task) string {
 	}
 	got, total, count := j.totals()
 	text := fmt.Sprintf("#%d · %s\n📁 %s", j.ID, states[j.State], j.displayDir())
+	if delay := j.Next - now(); j.State == "waiting" && delay > 0 {
+		text += fmt.Sprintf("\n%d 秒后重试", delay)
+	}
 	if c := j.Conflict; c != nil && j.State == "decision" {
 		return text + fmt.Sprintf("\n共 %d 个文件 · 已存在 %d 个 · 缺少 %d 个\n已有位置 %s\n上次保存 %s UTC\n请在 24 小时内选择处理方式。", len(j.Items), c.Existing, len(j.Items)-c.Existing, fileutil.Shorten(c.Directory, 300), time.Unix(c.At, 0).UTC().Format("2006-01-02 15:04"))
 	}

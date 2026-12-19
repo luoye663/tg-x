@@ -338,6 +338,9 @@ export function TaskTable({ jobs }: { jobs: Task[] }) {
                   : ""}
               </p>
             )}
+            {j.State === "waiting" && j.Next > 0 && (
+              <p>下次重试 · {date(j.Next)}</p>
+            )}
             {j.Link && <p className="break-all text-primary">{j.Link}</p>}
             {j.Error && <p className="text-red-500">{j.Error}</p>}
             {j.State === "naming" && j.Prompt && (

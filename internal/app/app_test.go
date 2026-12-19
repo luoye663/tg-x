@@ -463,3 +463,40 @@ func TestSettingsSecretsOnlyForAdmin(t *testing.T) {
 		t.Fatal("实时状态泄露配置")
 	}
 }
+
+func TestTaskRetryPolicy(t *testing.T) {
+	a := testApp(t)
+	c := a.cfg
+	if c.RetryCount != 3 || c.RetryInterval != 6 {
+		t.Fatal("重试默认值错误")
+	}
+	c.RetryCount, c.RetryInterval = 2, 15
+	must(t, a.configure(c))
+	temporary := errors.New("temporary")
+	for _, tc := range []struct {
+		attempts int
+		err      error
+		delay    int64
+	}{
+		{1, temporary, 15}, {2, temporary, 15}, {3, temporary, 0},
+		{1, tgerr.New(420, "FLOOD_WAIT_30"), 31}, {1, tgerr.New(420, "FLOOD_WAIT_5"), 15},
+		{1, noSpace, 0}, {1, revoked, 0}, {1, fmt.Errorf("failed: %w", transfer.ErrPermanent), 0},
+	} {
+		if d := retryDelay(c, tc.attempts, tc.err); d != tc.delay {
+			t.Fatal(tc, d)
+		}
+	}
+	c = a.cfg
+	c.RetryCount = 0
+	must(t, a.configure(c))
+	if retryDelay(c, 1, temporary) != 0 {
+		t.Fatal("未关闭自动重试")
+	}
+	for _, v := range [][2]int{{-1, 5}, {21, 5}, {1, 0}, {1, 86401}} {
+		c = a.cfg
+		c.RetryCount, c.RetryInterval = v[0], v[1]
+		if a.configure(c) == nil {
+			t.Fatal("无效配置", v)
+		}
+	}
+}

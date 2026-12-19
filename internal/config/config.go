@@ -14,6 +14,7 @@ type Config struct {
 	Users                                         []User
 	Stores                                        []Storage
 	Parallel, PerUser, Interval, ReserveMB, APIID int
+	RetryCount, RetryInterval                     int
 	Hash, Token, Proxy                            string
 	Version                                       int
 }

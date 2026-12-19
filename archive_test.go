@@ -1,0 +1,364 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+func sampleAlbum() []Item {
+	return []Item{{Name: "a.jpg", Message: 10, Key: "photo:10", Generated: true, Size: 3, Caption: "https://example.com\n海边日落 🌅 https://t.co/test\n下一行"}, {Name: "movie.mp4", Message: 11, Key: "doc:11", Size: 3}}
+}
+
+func mockDownloads(a *App) *int {
+	n := 0
+	a.bridge = &Bot{out: make(chan notice, 64), fetch: func(ctx context.Context, _ int64, it Item, tmp string) error {
+		n++
+		return a.root.WriteFile(tmp, []byte("abc"), 0600)
+	}}
+	return &n
+}
+
+func seedAlbum(t *testing.T, a *App) *Task {
+	t.Helper()
+	mockDownloads(a)
+	id, e := a.create(1, "", sampleAlbum(), false)
+	must(t, e)
+	j := a.jobs[id]
+	must(t, a.download(t.Context(), j, a.cfg))
+	j.State = "completed"
+	j.Finished = now()
+	must(t, a.persist(j))
+	return j
+}
+
+func TestNamesSnapshotAndFallback(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	items := sampleAlbum()
+	before := time.Now()
+	for i := 1; i >= 0; i-- {
+		_, e := a.submit(event{User: 1, Group: 12, Msg: items[i].Message, Items: items[i : i+1]}, false)
+		must(t, e)
+	}
+	j := a.jobs[1]
+	if j.CollectUntil < before.Add(2*time.Second).UnixMilli() || a.pick() != nil {
+		t.Fatal("album debounce")
+	}
+	a.personal(1, []string{"file", "caption"})
+	a.personal(1, []string{"group", "off"})
+	must(t, a.prepare(j))
+	if j.Dir != "media/a/海边日落 🌅" || j.Items[0].Name != "海边日落 🌅_01.jpg" || j.Items[1].Name != "movie.mp4" {
+		t.Fatal(j)
+	}
+	id, e := a.create(1, "", items, true)
+	must(t, e)
+	next := a.jobs[id]
+	must(t, a.prepare(next))
+	if next.Dir != "media/a" || next.Items[1].Name != "海边日落 🌅_02.mp4" || next.Items[1].Original != "movie.mp4" {
+		t.Fatal(next)
+	}
+	a.personal(1, []string{"reset"})
+	if a.cfg.preferences(1) != defaults {
+		t.Fatal("reset did not inherit")
+	}
+	long := strings.Repeat("🌅中", 180)
+	j = &Task{Source: "X", Link: "https://x.com/i/status/42", Policy: Preferences{"on", "caption", "source", "auto"}, Items: []Item{{Name: "X_42_01.mp4", Caption: "../" + long}, {Name: "X_42_02.jpg"}}}
+	j.naming()
+	if !utf8.ValidString(j.Items[0].Name) || len(j.Items[0].Name) > 184 || !strings.HasSuffix(j.Items[0].Name, "_01.mp4") || strings.Contains(j.Items[0].Name, "/") || j.folder() != "X_42" {
+		t.Fatal(j.Items[0].Name, j.folder())
+	}
+}
+
+func TestDuplicateDecisionRestartAndFill(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	original := seedAlbum(t, a)
+	must(t, a.root.Remove(original.Items[0].Path))
+	id, e := a.create(1, "", sampleAlbum(), false)
+	must(t, e)
+	j := a.jobs[id]
+	if !errors.Is(a.prepare(j), errDecision) || !j.Conflict.Fill || j.Conflict.Existing != 1 {
+		t.Fatal(j)
+	}
+	j.State = "decision"
+	must(t, a.persist(j))
+	b, e := openApp(a.data, a.root.Name())
+	must(t, e)
+	defer b.close()
+	n := mockDownloads(b)
+	j = b.jobs[id]
+	if j.State != "decision" || b.pick() != nil || b.action(id, 2, "copy") == nil {
+		t.Fatal("decision not isolated")
+	}
+	must(t, b.action(id, 1, "fill"))
+	if b.action(id, 1, "copy") == nil {
+		t.Fatal("accepted repeated choice")
+	}
+	must(t, b.download(t.Context(), j, b.cfg))
+	if j.Dir != original.Dir || *n != 1 || !j.Items[1].Skipped || j.Items[0].Path != original.Items[0].Path {
+		t.Fatal(j)
+	}
+	j.State = "completed"
+	j.Finished = now()
+	id, e = b.create(1, "", sampleAlbum(), false)
+	must(t, e)
+	copy := b.jobs[id]
+	if !errors.Is(b.prepare(copy), errDecision) || copy.Conflict.Fill {
+		t.Fatal(copy)
+	}
+	copy.State = "decision"
+	must(t, b.action(id, 1, "copy"))
+	must(t, b.download(t.Context(), copy, b.cfg))
+	if copy.Dir != original.Dir+" (1)" || *n != 3 {
+		t.Fatal(copy.Dir)
+	}
+}
+
+func TestDuplicateOwnershipStaleAndExpiry(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	original := seedAlbum(t, a)
+	id, e := a.create(2, "", sampleAlbum(), false)
+	must(t, e)
+	must(t, a.prepare(a.jobs[id]))
+	if a.jobs[id].Dir == original.Dir {
+		t.Fatal("cross-user merge")
+	}
+	must(t, a.root.Remove(original.Items[1].Path))
+	id, e = a.create(1, "", sampleAlbum(), false)
+	must(t, e)
+	j := a.jobs[id]
+	if !errors.Is(a.prepare(j), errDecision) {
+		t.Fatal("no decision")
+	}
+	j.State = "decision"
+	must(t, a.root.WriteFile(original.Items[0].Path, []byte("other file"), 0600))
+	if a.action(id, 1, "fill") == nil {
+		t.Fatal("stale choice accepted")
+	}
+	j.Conflict.Expires = now() - 1
+	a.expireDecisions()
+	if j.State != "cancelled" || j.Finished == 0 || a.action(id, 1, "copy") == nil {
+		t.Fatal(j)
+	}
+}
+
+func TestLegacyTasksStayFlat(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	_, err := a.db.Exec(`INSERT INTO tasks(body) VALUES(?)`, encode(Task{User: 1, State: "queued", Source: "Telegram", Target: Storage{Name: "a", Path: "media/a"}, Items: sampleAlbum()}))
+	must(t, err)
+	must(t, a.loadTasks())
+	mockDownloads(a)
+	j := a.jobs[1]
+	must(t, a.download(t.Context(), j, a.cfg))
+	if j.Items[0].Path != "media/a/a.jpg" || j.Items[1].Path != "media/a/movie.mp4" {
+		t.Fatal(j)
+	}
+}
+
+func TestProgressGroupAndDetails(t *testing.T) {
+	j := &Task{ID: 20, State: "downloading", Current: 1, Bytes: 20, Items: []Item{{Name: "a.jpg", Size: 10, Path: "a.jpg"}, {Name: "movie.mp4", Size: 90}, {Name: "next.jpg", Size: 100}}}
+	p := progress(j)
+	for _, s := range []string{"15.0%", "22.2%", "✅ 01.", "⬇️ 02.", "⏳ 03."} {
+		if !strings.Contains(p, s) {
+			t.Fatalf("missing %s in %s", s, p)
+		}
+	}
+	j.Items[2].Size = 0
+	if strings.Contains(progress(j), "█") {
+		t.Fatal("unknown total produced percentage")
+	}
+	for range 20 {
+		j.Items = append(j.Items, Item{Name: strings.Repeat("🌅", 110), Error: strings.Repeat("超时", 130)})
+	}
+	if len(progress(j)) >= 4096 || len(fileLines(j, 0, 8, true)) >= 4096 {
+		t.Fatal("message too long")
+	}
+	j.State = "partial"
+	j.Bytes = 0
+	if p := progress(j); !strings.Contains(p, "部分成功") || strings.Contains(p, "下载完成") {
+		t.Fatal(p)
+	}
+}
+
+func cookieFixture(v string) []byte {
+	return []byte(fmt.Sprintf("# Netscape HTTP Cookie File\n.other.org\tTRUE\t/\tTRUE\t0\tauth_token\tunrelated\n#HttpOnly_.x.com\tTRUE\t/\tTRUE\t0\tauth_token\t%s\n.x.com\tTRUE\t/\tTRUE\t0\tct0\ttest-csrf\n", v))
+}
+
+func TestXIsolationRevokeAndCleanup(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	if _, err := a.openX(t.Context(), 1); !errors.Is(err, permanent) {
+		t.Fatal(err)
+	}
+	if err := a.bindX(1, []byte("auth_token=bad")); err == nil {
+		t.Fatal("invalid cookie file")
+	}
+	must(t, a.bindX(1, cookieFixture("user-one-private")))
+	must(t, a.bindX(2, cookieFixture("user-two-private")))
+	var cipher []byte
+	must(t, a.db.QueryRow("SELECT secret FROM x_accounts WHERE user=1").Scan(&cipher))
+	if strings.Contains(string(cipher), "user-one-private") || strings.Contains(encode(a.snapshot()), "user-one-private") {
+		t.Fatal("plaintext exposure")
+	}
+	if _, err := a.vault.Open(nil, nil, cipher, aad(2)); err == nil {
+		t.Fatal("wrong user could decrypt")
+	}
+	one, err := a.openX(t.Context(), 1)
+	must(t, err)
+	two, err := a.openX(t.Context(), 2)
+	must(t, err)
+	defer a.closeX(two)
+	if one.dir == two.dir || strings.Contains(string(one.cookies), "unrelated") || strings.Contains(string(two.cookies), "user-one-private") {
+		t.Fatal("cookie leakage")
+	}
+	// 两个工具实例同时运行，断言参数中只有凭证路径，文件仅对当前用户可读。
+	tool := path.Join(t.TempDir(), "downloader")
+	must(t, os.WriteFile(tool, []byte("#!/bin/sh\nset -eu\ntest \"$1\" = --cookies\ntest \"$(stat -c %a \"$2\")\" = 600\ntest \"$(dirname \"$2\")\" = \"$HOME\"\nsleep 0.05\ncat \"$2\"\n"), 0700))
+	results := make(chan error, 2)
+	for _, s := range []*xSession{one, two} {
+		go func() {
+			out, _, err := runX(s.ctx, s, "", tool, nil)
+			if err == nil && string(out) != string(s.cookies) {
+				err = errors.New("wrong session")
+			}
+			if files, _ := os.ReadDir(s.dir); len(files) != 0 {
+				err = errors.New("cookie file left behind")
+			}
+			results <- err
+		}()
+	}
+	for range 2 {
+		must(t, <-results)
+	}
+	must(t, a.bindX(1, nil))
+	if one.ctx.Err() == nil || two.ctx.Err() != nil {
+		t.Fatal("wrong cancellation scope")
+	}
+	a.closeX(one)
+	if _, err = os.Stat(one.dir); !os.IsNotExist(err) {
+		t.Fatal("temporary directory retained")
+	}
+	c := a.cfg
+	c.Users = c.Users[:1]
+	must(t, a.configure(c))
+	if two.ctx.Err() == nil || a.xStatus(2).Bound {
+		t.Fatal("removed user retained credentials")
+	}
+	if st, err := os.Stat(path.Join(a.data, "x.key")); err != nil || st.Mode().Perm() != 0600 {
+		t.Fatal("key permissions")
+	}
+}
+
+func TestXErrorPolicy(t *testing.T) {
+	for _, tt := range []struct {
+		reason string
+		auth   bool
+		want   error
+	}{
+		{"Authentication timed out", false, unknownX}, {"HTTP Error 403", false, unknownX}, {"HTTP Error 429", false, rateX}, {"AuthRequired", false, needsLogin}, {"Protected Tweet", true, deniedX}, {"Could not authenticate you", true, sessionExpired}, {"Tweet has been deleted", false, deletedX}, {"HTTP Error 404", false, unknownX},
+	} {
+		if got := xFailure(tt.reason, tt.auth); got != tt.want {
+			t.Fatalf("%s: %v", tt.reason, got)
+		}
+	}
+}
+
+// 使用隔离的下载器替身产生认证挑战，避免把测试用的登录信息发送给 X。
+func TestXAuthFallback(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	must(t, a.bindX(1, cookieFixture("account-A")))
+	must(t, a.bindX(2, cookieFixture("account-B")))
+	tools := t.TempDir()
+	gallery := `#!/bin/sh
+if [ "$1" != --cookies ]; then
+ echo '[[-1,{"error":"AuthRequired"}]]'
+ exit 1
+fi
+grep -q account-A "$2" || exit 3
+echo '[[3,"https://video.twimg.com/demo.mp4",{"tweet_id":42,"content":"登录可见"}]]'
+`
+	video := `#!/bin/sh
+if [ "$1" != --cookies ]; then
+ echo 'Login required' >&2
+ exit 1
+fi
+grep -q account-A "$2" || exit 4
+while [ "$#" -gt 0 ]; do
+ if [ "$1" = -o ]; then printf media > "$2";exit 0;fi
+ shift
+done
+exit 5
+`
+	must(t, os.WriteFile(path.Join(tools, "gallery-dl"), []byte(gallery), 0700))
+	must(t, os.WriteFile(path.Join(tools, "yt-dlp"), []byte(video), 0700))
+	t.Setenv("PATH", tools+":"+os.Getenv("PATH"))
+	cfg := a.cfg
+	cfg.Proxy = "socks5://127.0.0.1:0"
+	id, err := a.create(1, "https://x.com/i/status/42", nil, false)
+	must(t, err)
+	j := a.jobs[id]
+	must(t, a.download(t.Context(), j, cfg))
+	if len(j.Items) != 1 || j.Items[0].Size != 5 || j.Title != "登录可见" || j.Dir != "media/a" {
+		t.Fatal(j)
+	}
+	if dirs, _ := os.ReadDir(path.Join(a.data, "x-work")); len(dirs) != 0 {
+		t.Fatal("temporary files retained")
+	}
+	must(t, a.bindX(1, nil))
+	id, err = a.create(1, j.Link, nil, false)
+	must(t, err)
+	if err = a.download(t.Context(), a.jobs[id], cfg); !errors.Is(err, permanent) || !strings.Contains(err.Error(), "导入") {
+		t.Fatal(err)
+	}
+}
+
+type verificationTransport func(*http.Request) (*http.Response, error)
+
+func (rt verificationTransport) RoundTrip(r *http.Request) (*http.Response, error) { return rt(r) }
+
+func TestXVerificationFallback(t *testing.T) {
+	cookies, err := cleanCookies(cookieFixture("fixture-only"))
+	must(t, err)
+	s := xSession{cookies: cookies}
+	for _, tc := range []struct {
+		code            int
+		first, expected string
+		requests        int
+	}{
+		{403, "", "已验证", 2},
+		{200, "<html>gateway</html>", "已验证", 2},
+		{401, `{"errors":[{"code":89}]}`, "登录已失效", 1},
+		{429, "", "请求限流", 1},
+		{403, `{"errors":[{"code":326}]}`, "账号需要在 X 完成验证", 1},
+	} {
+		calls := 0
+		client, err := xClient("")
+		must(t, err)
+		client.Transport = verificationTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			code, body, host := tc.code, tc.first, "x.com"
+			if calls == 2 {
+				code, body, host = 200, `{"screen_name":"demo"}`, "api.x.com"
+			}
+			if r.URL.Scheme != "https" || r.Host != host || r.Header.Get("X-Csrf-Token") != "test-csrf" {
+				t.Fatal("unexpected verification request")
+			}
+			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
+		})
+		if got := s.verifyAccount(t.Context(), client, "fixture"); got != tc.expected || calls != tc.requests {
+			t.Fatal(got, calls)
+		}
+	}
+}

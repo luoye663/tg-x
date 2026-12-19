@@ -1,0 +1,172 @@
+import { test, expect } from "@playwright/test";
+test("初始化、添加白名单、管理外部文件和移动端导航", async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const nav = (name: string) =>
+    page.locator("nav").getByText(name, { exact: true }).click();
+  await page.goto("/");
+  await page.getByLabel("初始化密钥").fill("playwright-local-only");
+  await page.getByLabel("管理员密码").fill("secure-test-password");
+  await page.screenshot({ path: info.outputPath("login.png") });
+  await button("创建并进入控制台").click();
+  await expect(page.getByText("实时更新")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("dashboard.png") });
+  await nav("系统设置");
+  await page.getByLabel("分组保存").selectOption("off");
+  await button("保存设置").click();
+  await expect(page.getByText("配置已保存")).toBeVisible();
+  await nav("存储管理");
+  await button("添加存储目录").click();
+  await page.getByLabel("存储名称").fill("收藏");
+  await page.getByPlaceholder("media/movies").fill("saved");
+  await button("验证并保存").click();
+  await expect(page.getByText("收藏", { exact: true })).toBeVisible();
+  await nav("用户管理");
+  await button("添加用户").click();
+  await page.getByLabel("Telegram 数字 ID").fill("10001");
+  await page.getByLabel("收藏", { exact: true }).check();
+  await page.getByLabel("文件命名").selectOption("caption");
+  await page.getByRole("combobox", {name:"下载前"}).selectOption("ask");
+  await page.getByLabel("分组保存").selectOption("on");
+  await button("保存授权").click();
+  await expect(page.getByText("10001")).toBeVisible();
+  await button("编辑").click();
+  await expect(page.getByLabel("文件命名")).toHaveValue("caption");
+  await expect(page.getByLabel("分组保存")).toHaveValue("on");
+  await button("关闭").click();
+  await button("X 账号").click();
+  await expect(page.getByText("未绑定", { exact: true })).toBeVisible();
+  await page.locator("input[type=file]").setInputFiles({
+    name: "cookies.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from(
+      "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\tauth_token\tlocal-test-only\n.x.com\tTRUE\t/\tTRUE\t0\tct0\ttest-only\n",
+    ),
+  });
+  await expect(page.getByText("待验证", { exact: true })).toBeVisible();
+  page.once("dialog", (d) => d.accept());
+  await button("解除绑定").click();
+  await expect(page.getByText("未绑定", { exact: true })).toBeVisible();
+  await button("关闭").click();
+  await nav("文件管理");
+  await page.locator("input[type=file]").setInputFiles({
+    name: "notes.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("TG-X 预览测试"),
+  });
+  await expect(page.locator(".thumb").first()).toBeVisible();
+  await page.getByLabel("全选").check();
+  await expect(page.getByLabel("选择 notes.txt")).toBeChecked();
+  await button("切换视图").click();
+  await expect(page.locator("table.file-list")).toBeVisible();
+  await expect(page.getByLabel("选择 notes.txt")).toBeChecked();
+  await page.getByLabel("全选").uncheck();
+  await page.getByLabel("选择 notes.txt").check();
+  await expect(page.getByLabel("全选")).toHaveJSProperty("indeterminate", true);
+  await page.screenshot({ path: info.outputPath("list.png") });
+  await button("取消选择").click();
+  await button("切换视图").click();
+  await button("notes.txt").click();
+  await expect(page.getByText("TG-X 预览测试")).toBeVisible();
+  await button("关闭").click();
+  await page.getByLabel("选择 notes.txt").check();
+  await button("删除").click();
+  await button("确认移入回收站").click();
+  await expect(button("notes.txt")).toHaveCount(0);
+  await nav("回收站");
+  await button("恢复").click();
+  await expect(page.getByText("回收站为空")).toBeVisible();
+  await nav("文件管理");
+  await expect(button("notes.txt")).toBeVisible();
+  await page.getByLabel("选择 notes.txt").check();
+  await button("删除").click();
+  await button("确认移入回收站").click();
+  await expect(button("notes.txt")).toHaveCount(0);
+  await nav("回收站");
+  await button("清空回收站").click();
+  await button("确认永久删除").click();
+  await expect(page.getByText("回收站为空")).toBeVisible();
+  if (process.env.TGX_REMOTE_TEST === "1") {
+    await nav("存储管理");
+    await button("添加存储目录").click();
+    await page.getByRole("combobox",{name:"存储类型"}).selectOption("webdav");
+    await page.getByLabel("存储名称").fill("远程收藏");
+    await page.getByLabel("WebDAV 地址").fill("http://127.0.0.1:29178/");
+    await page.getByLabel("远程根目录").fill("browser-" + Date.now());
+    await page.getByLabel("用户名").fill("tester");
+    await page.getByLabel("密码", { exact: true }).fill("Demo12345");
+    await page.screenshot({ path: info.outputPath("store.png") });
+    await button("测试连接").click();
+    await expect(page.getByText("连接、读写和文件操作验证通过")).toBeVisible({
+      timeout: 12000,
+    });
+    await button("验证并保存").click();
+    await expect(page.getByText("远程收藏", { exact: true })).toBeVisible();
+    await nav("文件管理");
+    await page
+      .getByLabel("切换存储")
+      .selectOption({ label: "远程收藏 · WEBDAV" });
+    await page
+      .locator("input[type=file]")
+      .setInputFiles({
+        name: "remote.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("远程测试文件"),
+      });
+    await button("remote.txt").click();
+    await expect(page.getByText("远程测试文件")).toBeVisible();
+    await button("关闭").click();
+  }
+  if (process.env.TGX_LIVE_X === "1") {
+    test.setTimeout(150000);
+    await page.goto("/#tasks");
+    const post = async () => {
+      await button("新建任务").click();
+      await page
+        .getByLabel("X / Twitter 帖子链接")
+        .fill("https://x.com/i/status/1623274856664948736");
+      await button("开始下载").click();
+      await button("选择名称").click({ timeout: 60000 });
+      await page.getByPlaceholder("自定义名称，无需扩展名").fill("测试样本");
+      await page.screenshot({ path: info.outputPath("naming.png") });
+      await button("使用自定义名称").click();
+    };
+    await post();
+    await expect
+      .poll(
+        async () => {
+          const tasks = await (await page.request.get("/api/v1/tasks")).json();
+          return tasks[0]?.State;
+        },
+        { timeout: 60000 },
+      )
+      .toBe("completed");
+    await nav("下载记录");
+    await page.getByRole("button", { name: "3/3 个文件" }).click();
+    await expect(page.getByText(/测试样本_01.mp4/).first()).toBeVisible();
+    await page.goto("/#tasks");
+    await post();
+    await button("选择处理方式").click({ timeout: 60000 });
+    await expect(page.getByText(/发现重复文件/)).toBeVisible();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("已存在", { exact: true })).toHaveCount(3);
+    await expect(dialog.getByText(/第 0 次尝试/)).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("duplicate.png") });
+    await button("跳过下载").click();
+    await expect(button("选择处理方式")).toHaveCount(0);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button("导航").click();
+  await nav("仪表盘");
+  await expect(page.locator("h1")).toHaveText("仪表盘");
+  await page.screenshot({
+    path: info.outputPath("mobile.png"),
+    fullPage: true,
+  });
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  expect(errors).toEqual([]);
+});

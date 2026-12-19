@@ -1,0 +1,10 @@
+*
+!web
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report
+!go.mod
+!go.sum
+!*.go
+!requirements.txt

@@ -361,9 +361,58 @@ func TestXVerificationFallback(t *testing.T) {
 			}
 			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
 		})
-		if got := s.verifyAccount(t.Context(), client, "fixture"); got != tc.expected || calls != tc.requests {
+		if got := s.verifyAccount(t.Context(), client, "fixture"); got.Status != tc.expected || calls != tc.requests {
 			t.Fatal(got, calls)
 		}
+	}
+}
+
+func TestViewerVerification(t *testing.T) {
+	a := testApp(t)
+	settings(t, a)
+	must(t, a.bindX(1, cookieFixture("test-only")))
+	s, err := a.openX(t.Context(), 1)
+	must(t, err)
+	defer a.closeX(s)
+	for _, tc := range []struct {
+		code         int
+		body, detail string
+	}{
+		{200, `{"data":{"viewer":{"user_results":{"result":{"rest_id":"123","core":{"screen_name":"demo"}}}}}}`, ""},
+		{200, `{"data":{"viewer":{}}}`, "HTTP 200"},
+		{403, "<html>blocked</html>", "HTTP 403"},
+		{404, "", "HTTP 404"},
+		{0, "", "超时"},
+	} {
+		calls := 0
+		client := &http.Client{Transport: verificationTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 && (!strings.HasSuffix(r.URL.Path, "/Viewer") || r.URL.Query().Get("features") == "" || r.Header.Get("X-Csrf-Token") != "test-csrf") {
+				t.Fatal("Viewer 请求不完整")
+			}
+			if tc.code == 0 {
+				return nil, context.DeadlineExceeded
+			}
+			return &http.Response{StatusCode: tc.code, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})}
+		result := s.verifyAccount(t.Context(), client, "fixture")
+		a.recordVerification(s, result)
+		got := a.xStatus(1)
+		if !got.Bound || got.Checked == 0 || got.verification != result {
+			t.Fatal(got)
+		}
+		if tc.detail == "" {
+			if calls != 1 || got.Status != "已验证" || got.Username != "demo" {
+				t.Fatal(calls, got)
+			}
+		} else if calls != 3 || got.Status != "未能验证" || got.Username != "" || !strings.Contains(got.Detail, tc.detail) {
+			t.Fatal(calls, got)
+		}
+	}
+	must(t, a.bindX(1, cookieFixture("replacement")))
+	a.recordVerification(s, verification{Status: "已验证", Username: "old_user"})
+	if got := a.xStatus(1); got.Status != "待验证" || got.Username != "" || got.Detail != "" {
+		t.Fatal(got)
 	}
 }
 

@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -25,8 +27,14 @@ import (
 	"tg-x/internal/xmedia"
 )
 
+type verification struct {
+	Status   string
+	Username string `json:",omitempty"`
+	Detail   string `json:",omitempty"`
+}
+
 type accountStatus struct {
-	Status  string
+	verification
 	Checked int64
 	Bound   bool
 }
@@ -40,6 +48,18 @@ type xSession struct {
 }
 
 func (a *App) initVault() error {
+	// 旧库只保存状态和时间，新增字段留空即可保留已有绑定。
+	for _, column := range []string{"username", "detail"} {
+		var exists bool
+		if err := a.db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('x_accounts') WHERE name=?)", column).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := a.db.Exec("ALTER TABLE x_accounts ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''"); err != nil {
+				return err
+			}
+		}
+	}
 	keyfile := filepath.Join(a.data, "x.key")
 	key, e := os.ReadFile(keyfile)
 	if os.IsNotExist(e) {
@@ -148,7 +168,7 @@ func aad(user int64) []byte { return []byte("tg-x/account/" + strconv.FormatInt(
 
 func (a *App) xStatus(user int64) accountStatus {
 	var s accountStatus
-	err := a.db.QueryRow("SELECT status,checked FROM x_accounts WHERE user=?", user).Scan(&s.Status, &s.Checked)
+	err := a.db.QueryRow("SELECT status,checked,username,detail FROM x_accounts WHERE user=?", user).Scan(&s.Status, &s.Checked, &s.Username, &s.Detail)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.Status = "未绑定"
 	} else if err != nil {
@@ -182,7 +202,7 @@ func (a *App) bindX(user int64, data []byte) error {
 			return e
 		}
 		encrypted := a.vault.Seal(nil, nil, raw, aad(user))
-		_, err = a.db.Exec("INSERT OR REPLACE INTO x_accounts VALUES(?,?,'待验证',0)", user, encrypted)
+		_, err = a.db.Exec("INSERT OR REPLACE INTO x_accounts(user,secret,status,checked) VALUES(?,?,'待验证',0)", user, encrypted)
 	}
 	if err == nil {
 		a.revokeX(user)
@@ -231,91 +251,162 @@ func (a *App) closeX(s *xSession) {
 }
 
 func (a *App) markX(s *xSession, status string) {
+	a.recordVerification(s, verification{Status: status})
+}
+
+func (a *App) recordVerification(s *xSession, result verification) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if s.ctx.Err() != nil || !a.xActive[s] {
 		return
 	}
-	if _, e := a.db.Exec("UPDATE x_accounts SET status=?,checked=? WHERE user=?", status, now(), s.user); e != nil {
+	if _, e := a.db.Exec("UPDATE x_accounts SET status=?,checked=?,username=?,detail=? WHERE user=?", result.Status, now(), result.Username, result.Detail, s.user); e != nil {
 		a.log("保存 X 验证状态失败")
 	}
 }
 
-// 只查询账号自身的设置，明确返回账号信息才算通过。禁用跳转，不向其他域发送登录态。
-func (s *xSession) verify(proxy string) string {
+// 只查询当前账号，明确返回账号信息才算通过。禁用跳转，不向其他域发送登录态。
+func (s *xSession) verify(proxy string) verification {
 	ctx, cancel := context.WithTimeout(s.ctx, 18*time.Second)
 	defer cancel()
 	token, e := command(ctx, "python3", "-c", "from yt_dlp.extractor.twitter import TwitterBaseIE;print(TwitterBaseIE._AUTH)").Output()
-	if e != nil {
-		return "验证工具不可用"
+	if e != nil || len(bytes.TrimSpace(token)) == 0 {
+		return verification{Status: "验证工具不可用", Detail: "请检查 Python 和 yt-dlp 安装"}
 	}
 	client, e := xmedia.Client(proxy)
 	if e != nil {
-		return "代理不可用"
+		return verification{Status: "代理不可用", Detail: "请检查系统设置中的代理地址"}
 	}
 	defer client.CloseIdleConnections()
 	return s.verifyAccount(ctx, client, strings.TrimSpace(string(token)))
 }
 
-// 网页接口有时只返回空的 403。仅在无法确认时再查询 X 的账号接口；
-// 网络故障、网关响应和通用鉴权错误不能证明个人登录态已过期。
-func (s *xSession) verifyAccount(ctx context.Context, client *http.Client, token string) string {
-	status := "验证接口不可用，请稍后重试"
-	for _, endpoint := range []string{"https://x.com/i/api/1.1/account/settings.json", "https://api.x.com/1.1/account/settings.json"} {
+// Viewer 的查询 ID 和功能参数随 X 网页版本变化，接口下线时回退到账号设置接口。
+const viewerFeatures = `{
+"subscriptions_upsells_api_enabled":false,
+"profile_label_improvements_pcf_label_in_post_enabled":true,
+"responsive_web_profile_redirect_enabled":true,
+"rweb_tipjar_consumption_enabled":false,
+"verified_phone_label_enabled":false,
+"creator_subscriptions_tweet_preview_api_enabled":true,
+"responsive_web_graphql_timeline_navigation_enabled":true
+}`
+
+var viewerURL = "https://x.com/i/api/graphql/TpQxQtWMTMnIAMPlMGMqNw/Viewer?variables=" +
+	url.QueryEscape(`{"withCommunitiesMemberships":false}`) + "&features=" + url.QueryEscape(viewerFeatures)
+
+var screenName = regexp.MustCompile(`^[A-Za-z0-9_]{1,15}$`)
+
+// 网页接口可能返回空的 403 或网关页面。只在没有明确结论时尝试备用接口，
+// 并保留各次响应的诊断，避免把接口拒绝访问误判为 Cookie 已失效。
+func (s *xSession) verifyAccount(ctx context.Context, client *http.Client, token string) verification {
+	var diagnostics []string
+	for _, endpoint := range []string{
+		viewerURL,
+		"https://api.x.com/1.1/account/settings.json",
+		"https://x.com/i/api/1.1/account/settings.json",
+	} {
 		if ctx.Err() != nil {
+			diagnostics = append(diagnostics, "验证超时，请检查网络或代理")
 			break
 		}
-		attempt, cancel := context.WithTimeout(ctx, 8*time.Second)
-		req, _ := http.NewRequestWithContext(attempt, http.MethodGet, endpoint, nil)
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("X-Twitter-Auth-Type", "OAuth2Session")
-		req.Header.Set("X-Twitter-Active-User", "yes")
-		for _, line := range strings.Split(string(s.cookies), "\n") {
-			f := strings.Split(line, "\t")
-			if len(f) != 7 {
-				continue
-			}
-			req.AddCookie(&http.Cookie{Name: f[5], Value: f[6]})
-			if f[5] == "ct0" {
-				req.Header.Set("X-Csrf-Token", f[6])
-			}
-		}
-		res, err := client.Do(req)
-		if err != nil {
-			cancel()
-			status = "网络异常，未能验证"
-			continue
-		}
-		var info struct {
-			Screen string `json:"screen_name"`
-			Errors []struct{ Code int }
-		}
-		err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&info)
-		res.Body.Close()
+		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		result := s.checkAccount(attempt, client, token, endpoint)
 		cancel()
-		if res.StatusCode == 429 {
-			return "请求限流"
+		if result.Status != "" {
+			return result
 		}
-		if err != nil {
+		if len(diagnostics) == 0 || diagnostics[len(diagnostics)-1] != result.Detail {
+			diagnostics = append(diagnostics, result.Detail)
+		}
+	}
+	return verification{Status: "未能验证", Detail: strings.Join(diagnostics, "；")}
+}
+
+func (s *xSession) checkAccount(ctx context.Context, client *http.Client, token, endpoint string) verification {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Twitter-Auth-Type", "OAuth2Session")
+	req.Header.Set("X-Twitter-Active-User", "yes")
+	req.Header.Set("X-Twitter-Client-Language", "en")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Referer", "https://x.com/")
+	req.Header.Set("Origin", "https://x.com")
+	for _, line := range strings.Split(string(s.cookies), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) != 7 {
 			continue
 		}
+		req.AddCookie(&http.Cookie{Name: f[5], Value: f[6]})
+		if f[5] == "ct0" {
+			req.Header.Set("X-Csrf-Token", f[6])
+		}
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return verification{Detail: "连接 X 超时，请检查网络或代理"}
+		}
+		return verification{Detail: "连接 X 失败，请检查网络或代理"}
+	}
+	defer res.Body.Close()
+	if res.StatusCode == 429 {
+		return verification{Status: "请求限流", Detail: "X 请求过于频繁（HTTP 429），请稍后重试"}
+	}
+	type profile struct {
+		Screen string `json:"screen_name"`
+	}
+	var info struct {
+		profile
+		Data struct {
+			Viewer struct {
+				User struct {
+					Result struct {
+						ID   string `json:"rest_id"`
+						Core profile
+					}
+				} `json:"user_results"`
+			}
+		}
+		Errors []struct{ Code int }
+	}
+	err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&info)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return verification{Detail: "连接 X 超时，请检查网络或代理"}
+	}
+	if err == nil {
 		for _, failure := range info.Errors {
 			switch failure.Code {
 			case 88:
-				return "请求限流"
+				return verification{Status: "请求限流", Detail: "X 请求过于频繁，请稍后重试"}
 			case 89:
-				return "登录已失效"
-			case 32, 215:
-				status = "认证未通过，请检查 X Cookies"
+				return verification{Status: "登录已失效", Detail: "请重新导入 Cookie"}
 			case 326:
-				return "账号需要在 X 完成验证"
+				return verification{Status: "账号需要在 X 完成验证"}
+			case 32, 215, 353:
+				return verification{Detail: fmt.Sprintf("X 认证未通过（HTTP %d，代码 %d），请检查 Cookie", res.StatusCode, failure.Code)}
 			}
 		}
-		if res.StatusCode == 200 && len(info.Errors) == 0 && info.Screen != "" {
-			return "已验证"
+		name := info.Screen
+		if endpoint == viewerURL {
+			user := info.Data.Viewer.User.Result
+			name = user.Core.Screen
+			if user.ID == "" {
+				name = ""
+			}
+		}
+		if res.StatusCode == 200 && len(info.Errors) == 0 && screenName.MatchString(name) {
+			return verification{Status: "已验证", Username: name}
 		}
 	}
-	return status
+	switch res.StatusCode {
+	case 403:
+		return verification{Detail: "X 拒绝访问（HTTP 403），请检查网络或代理出口"}
+	case 401:
+		return verification{Detail: "X 认证未通过（HTTP 401），请检查 Cookie"}
+	default:
+		return verification{Detail: fmt.Sprintf("X 验证接口响应异常（HTTP %d），请稍后重试", res.StatusCode)}
+	}
 }
 
 func (a *App) accountRoutes(p chi.Router) {
@@ -351,7 +442,7 @@ func (a *App) accountRoutes(p chi.Router) {
 			a.mu.Lock()
 			proxy := a.cfg.Proxy
 			a.mu.Unlock()
-			a.markX(s, s.verify(proxy))
+			a.recordVerification(s, s.verify(proxy))
 			reply(w, a.xStatus(id(r)))
 		})
 	})

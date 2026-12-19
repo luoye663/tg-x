@@ -195,7 +195,7 @@ func TestXProxyRouting(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	session := xSession{ctx: ctx}
-	if session.verifyAccount(ctx, cl, "dummy") == "已验证" || len(requests) < 2 {
+	if session.verifyAccount(ctx, cl, "dummy").Status == "已验证" || len(requests) < 2 {
 		t.Fatal("verification bypassed proxy")
 	}
 	before := len(requests)

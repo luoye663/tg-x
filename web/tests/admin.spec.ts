@@ -97,6 +97,42 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
   await button("关闭").click();
   await button("X 账号").click();
   await expect(page.getByText("未绑定", { exact: true })).toBeVisible();
+  const cookie = page.getByLabel("X Cookie");
+  await cookie.fill("auth_token=local-test-only");
+  await button("保存并验证").click();
+  await expect(page.getByText("Cookie 缺少 ct0")).toBeVisible();
+  await cookie.fill(
+    "Cookie: other=ignored; auth_token=one; auth_token=two; ct0=test-only",
+  );
+  await button("保存并验证").click();
+  await expect(page.getByText(/存在多份不同/)).toBeVisible();
+  const verifyRoute = "**/users/10001/x/verify";
+  let checks = 0;
+  await page.route(verifyRoute, (route) =>
+    route.fulfill({
+      json:
+        ++checks === 1
+          ? {
+              Bound: true,
+              Status: "未能验证",
+              Detail: "X 拒绝访问（HTTP 403）",
+            }
+          : { Bound: true, Status: "已验证", Username: "demo" },
+    }),
+  );
+  await cookie.fill(
+    "Cookie: other=ignored; auth_token=local-test-only; ct0=test-only",
+  );
+  const upload = page.waitForRequest(
+    (req) => req.method() === "PUT" && req.url().endsWith("/10001/x"),
+  );
+  await button("保存并验证").click();
+  expect((await upload).postData()).not.toContain("ignored");
+  await expect(cookie).toHaveValue("");
+  await expect(page.getByText(/X 拒绝访问/)).toBeVisible();
+  await button("重新验证").click();
+  await expect(page.getByText("已验证 · @demo")).toBeVisible();
+  await button("导入文件").click();
   await page.locator("input[type=file]").setInputFiles({
     name: "cookies.txt",
     mimeType: "text/plain",
@@ -104,7 +140,10 @@ test("初始化、添加白名单、管理外部文件和移动端导航", async
       "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\tauth_token\tlocal-test-only\n.x.com\tTRUE\t/\tTRUE\t0\tct0\ttest-only\n",
     ),
   });
-  await expect(page.getByText("待验证", { exact: true })).toBeVisible();
+  await button("保存并验证").click();
+  await expect.poll(() => checks).toBe(3);
+  await expect(page.getByText("已验证 · @demo")).toBeVisible();
+  await page.unroute(verifyRoute);
   page.once("dialog", (d) => d.accept());
   await button("解除绑定").click();
   await expect(page.getByText("未绑定", { exact: true })).toBeVisible();

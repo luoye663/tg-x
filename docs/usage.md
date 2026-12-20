@@ -4,7 +4,7 @@
 
 ## 首次设置
 
-1. 在 [my.telegram.org](https://my.telegram.org) 获取 API ID、API Hash，在 [@BotFather](https://t.me/BotFather) 创建机器人并获取 Bot Token。在「系统设置」填入这三项并保存，等待状态变为「在线」。需要代理时填写 `socks5://host:port`。容器内的 localhost 指向容器自身。
+1. 在 [my.telegram.org](https://my.telegram.org) 获取 API ID、API Hash，在 [@BotFather](https://t.me/BotFather) 创建机器人并获取 Bot Token。在「系统设置」填入这三项，按需选择[网络出口](media.md#网络出口)，保存后等待状态变为「在线」。
 2. 在「存储管理」添加本地目录或远程存储。例如将「电影」映射到 `media/movies`，对应宿主机的 `./downloads/media/movies`。使用 `.` 代表根目录。保存时会创建路径、验证读写及同卷硬链接能力。
 3. 私聊机器人发送 `/start`，获取数字 ID。在「用户管理」加入这个 ID，勾选授权目录并选择默认目录。
 4. 向机器人发送或转发文件、相册，或单独发送一条网页、媒体直链或 X / Twitter 帖子链接。管理员也可在「下载任务 → 新建任务」为已授权用户提交链接。

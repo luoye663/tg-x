@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -16,6 +17,8 @@ type object = map[string]any
 type Node struct {
 	Name, Protocol, Network, Security string
 	Outbound                          object `json:"-"`
+	Fields                            Fields `json:"-"`
+	credential                        string
 }
 
 var invalid = errors.New("节点链接无效，请检查地址、端口和凭据")
@@ -78,7 +81,7 @@ func Parse(link string) (Node, error) {
 			}
 		}
 		parsed, err := url.Parse(scheme + "://" + body)
-		if err != nil || parsed.User == nil || strings.TrimPrefix(parsed.Path, "/") != "" {
+		if err != nil || parsed.User == nil || strings.TrimPrefix(parsed.Path, "/") != "" || strings.Count(parsed.Host, ":") > 1 && !strings.HasPrefix(parsed.Host, "[") {
 			return node, invalid
 		}
 		address, portText, credential, node.Name = parsed.Hostname(), parsed.Port(), parsed.User.Username(), parsed.Fragment
@@ -96,9 +99,20 @@ func Parse(link string) (Node, error) {
 		return node, errors.New("支持 VLESS、VMess、Trojan 和 Shadowsocks 分享链接")
 	}
 	port, err := strconv.Atoi(portText)
-	if err != nil || port < 1 || port > 65535 || address == "" || credential == "" || strings.ContainsAny(address, " /\\\t\r\n@") {
+	address, valid := normalizeAddress(address)
+	if err != nil || port < 1 || port > 65535 || !valid || credential == "" {
 		return node, invalid
 	}
+	node.Fields = Fields{Address: address, Port: port, Protocol: scheme, Params: map[string]string{}}
+	for key, values := range params {
+		if len(values) != 1 {
+			return node, unsupported
+		}
+		if values[0] != "" && key != "headerType" && key != "encryption" && key != "allowInsecure" {
+			node.Fields.Params[key] = values[0]
+		}
+	}
+	node.credential = credential
 	node.Name = cmp.Or(strings.TrimSpace(node.Name), address)
 	server := object{"address": address, "port": port}
 	settings := object{"servers": []object{server}}
@@ -117,6 +131,7 @@ func Parse(link string) (Node, error) {
 			return node, unsupported
 		}
 		server["method"], server["password"] = method, password
+		node.Fields.Method, node.credential = method, password
 	case "trojan":
 		server["password"] = credential
 		if !params.Has("security") {
@@ -143,7 +158,22 @@ func Parse(link string) (Node, error) {
 		return Node{}, err
 	}
 	node.Outbound = object{"protocol": scheme, "settings": settings, "streamSettings": stream}
+	if scheme != "shadowsocks" {
+		node.Fields.Params["type"], node.Fields.Params["security"] = node.Network, node.Security
+	}
 	return node, nil
+}
+
+// URI 用方括号区分 IPv6 和端口；VMess JSON 和表单中的地址与端口分开，统一传给内核裸地址。
+func normalizeAddress(address string) (string, bool) {
+	if strings.ContainsAny(address, ":[]") {
+		if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
+			address = address[1 : len(address)-1]
+		}
+		ip, err := netip.ParseAddr(address)
+		return ip.String(), err == nil && ip.Is6() && ip.Zone() == ""
+	}
+	return address, address != "" && !strings.ContainsAny(address, " /\\\t\r\n@?#%\x00")
 }
 
 func (node *Node) stream(params url.Values) (object, error) {
@@ -171,7 +201,13 @@ func (node *Node) stream(params url.Values) (object, error) {
 	case "ws", "xhttp":
 		options := object{"host": take("host"), "path": take("path")}
 		if node.Network == "xhttp" {
-			options["mode"] = take("mode")
+			mode := take("mode")
+			switch mode {
+			case "", "auto", "packet-up", "stream-up", "stream-one":
+				options["mode"] = mode
+			default:
+				return nil, unsupported
+			}
 		}
 		stream[node.Network+"Settings"] = options
 	case "grpc":

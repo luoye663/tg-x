@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -47,7 +49,32 @@ func (proc *Process) Release() {
 	}
 }
 
+func routeError(err error) error {
+	switch {
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.EADDRNOTAVAIL), errors.Is(err, syscall.EAFNOSUPPORT):
+		return errors.New("无法路由到 IPv6 节点，请检查宿主机和容器的 IPv6 地址及路由，或改用 IPv4 节点")
+	}
+	return nil
+}
+
+// 仅对 IPv6 字面量查询本地路由。UDP connect 不发送数据，域名仍由 Xray 选择地址族。
+func (node Node) checkRoute() error {
+	ip, err := netip.ParseAddr(node.Fields.Address)
+	if err != nil || !ip.Unmap().Is6() {
+		return nil
+	}
+	conn, err := net.DialUDP("udp6", nil, &net.UDPAddr{IP: ip.AsSlice(), Port: node.Fields.Port})
+	if err != nil {
+		return routeError(err)
+	}
+	conn.Close()
+	return nil
+}
+
 func Start(parent context.Context, node Node) (*Process, error) {
+	if err := node.checkRoute(); err != nil {
+		return nil, err
+	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, errors.New("无法分配 Xray 本地端口")

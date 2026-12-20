@@ -157,7 +157,10 @@ func (a *App) probeNode(parent context.Context, node xray.Node) (*xray.Process, 
 	return proc, time.Since(start).Milliseconds(), nil
 }
 
-type nodeInput struct{ ID, Name, Link string }
+type nodeInput struct {
+	ID, Name, Link, Credential string
+	Fields                     *xray.Fields
+}
 
 func (a *App) parseNode(input nodeInput) (xray.Node, string, error) {
 	link := strings.TrimSpace(input.Link)
@@ -170,7 +173,20 @@ func (a *App) parseNode(input nodeInput) (xray.Node, string, error) {
 			link = old
 		}
 	}
-	node, err := xray.Parse(link)
+	var node xray.Node
+	var err error
+	if link != "" || input.Fields == nil {
+		node, err = xray.Parse(link)
+		if err != nil {
+			return node, "", err
+		}
+	}
+	if input.Fields != nil {
+		node, link, err = input.Fields.Apply(node, input.Credential)
+		if err != nil {
+			return node, "", err
+		}
+	}
 	if name := strings.TrimSpace(input.Name); name != "" {
 		node.Name = name
 	}
@@ -201,7 +217,7 @@ func (a *App) saveNode(ctx context.Context, input nodeInput, remove bool) error 
 		input.ID = nonce()
 	}
 	var candidate *xray.Process
-	if active && strings.TrimSpace(input.Link) != "" {
+	if active && (strings.TrimSpace(input.Link) != "" || input.Fields != nil) {
 		candidate, _, err = a.probeNode(ctx, node)
 		if err != nil {
 			return err
@@ -259,6 +275,14 @@ func (a *App) listNodes(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) nodeRoutes(router chi.Router) {
 	router.Get("/nodes", a.listNodes)
+	router.Get("/nodes/{node}", func(w http.ResponseWriter, r *http.Request) {
+		node, _, err := a.parseNode(nodeInput{ID: chi.URLParam(r, "node")})
+		if err != nil {
+			reject(w, err)
+			return
+		}
+		reply(w, node.Fields)
+	})
 	mutate := func(w http.ResponseWriter, r *http.Request) {
 		var input nodeInput
 		if r.Method != http.MethodDelete && !read(w, r, &input) {
@@ -284,7 +308,10 @@ func (a *App) nodeRoutes(router chi.Router) {
 			reject(w, err)
 			return
 		}
-		reply(w, node)
+		reply(w, struct {
+			xray.Node
+			Fields xray.Fields
+		}{node, node.Fields})
 	})
 	router.Post("/nodes/test", func(w http.ResponseWriter, r *http.Request) {
 		var input nodeInput

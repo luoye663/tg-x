@@ -1,3 +1,7 @@
+FROM python:3.12-slim-bookworm AS xray
+ADD --checksum=sha256:b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip /tmp/xray.zip
+RUN python -c "import zipfile; zipfile.ZipFile('/tmp/xray.zip').extract('xray', '/')" && chmod 755 /xray
+
 FROM node:24-bookworm-slim AS ui
 WORKDIR /src
 COPY web/package*.json ./
@@ -24,6 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt && yt-dlp --version && gallery-dl --version
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
+COPY --from=xray /xray /usr/local/bin/xray
 COPY --from=build /tg-x /app/tg-x
 ARG VERSION=dev
 ARG REVISION=unknown

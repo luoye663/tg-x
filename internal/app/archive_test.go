@@ -480,6 +480,20 @@ func TestViewerVerification(t *testing.T) {
 }
 
 func TestProxyProbe(t *testing.T) {
+	for cause, want := range map[error]string{
+		io.EOF: "提前关闭",
+		errors.New("socks connect: host unreachable"):         "不可达",
+		errors.New("socks connect: general SOCKS failure"):    "SOCKS5",
+		errors.New("socks authentication failed: private-id"): "认证失败",
+	} {
+		client := &http.Client{Transport: verificationTransport(func(*http.Request) (*http.Response, error) {
+			return nil, cause
+		})}
+		err := probeX(t.Context(), client)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "private-id") {
+			t.Fatal(cause, err)
+		}
+	}
 	for code, want := range map[int]string{200: "", 403: "拒绝访问", 404: "HTTP 404", 429: "限流", 0: "超时"} {
 		client := &http.Client{Transport: verificationTransport(func(r *http.Request) (*http.Response, error) {
 			if r.URL.String() != "https://x.com/robots.txt" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {

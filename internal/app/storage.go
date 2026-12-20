@@ -5,8 +5,10 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -401,14 +403,23 @@ func probeX(ctx context.Context, client *http.Client) error {
 	res, err := client.Do(req)
 	if err != nil {
 		var network net.Error
+		var certificate *tls.CertificateVerificationError
 		msg := strings.ToLower(err.Error())
 		switch {
 		case errors.As(err, &network) && network.Timeout():
 			return errors.New("代理连接超时，请检查地址和网络")
-		case strings.Contains(msg, "auth"):
+		case errors.As(err, &certificate):
+			return errors.New("访问 X 时 TLS 证书校验失败，请检查系统时间和证书信任链")
+		case strings.Contains(msg, "authentication"):
 			return errors.New("代理认证失败，请检查用户名和密码")
+		case errors.Is(err, syscall.ENETUNREACH), strings.Contains(msg, "network unreachable"), strings.Contains(msg, "host unreachable"):
+			return errors.New("代理报告网络或目标不可达，请检查出口路由")
 		case errors.Is(err, syscall.ECONNREFUSED), strings.Contains(msg, "connection refused"):
 			return errors.New("连接被拒绝，请检查代理地址、端口和出口")
+		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET):
+			return errors.New("通过代理访问 X 时连接提前关闭，请检查节点协议、凭据和 TLS 配置")
+		case strings.Contains(msg, "socks"):
+			return errors.New("SOCKS5 未能建立到 X 的连接，请检查节点配置和出口网络")
 		default:
 			return errors.New("代理连接失败，请检查地址和网络")
 		}

@@ -32,6 +32,7 @@ import (
 
 	"tg-x/internal/config"
 	"tg-x/internal/fileutil"
+	"tg-x/internal/xray"
 )
 
 // 同时使用两个锁时必须先取得 mu，再取得 files。网络传输期间不持有这两个锁。
@@ -50,6 +51,10 @@ type App struct {
 	root              *os.Root
 	data              string
 	cfg               config.Config
+	exitMu            sync.Mutex
+	core              *xray.Process
+	coreError         string
+	probeMu           sync.Mutex
 	setup, salt, pass string
 	sessions          map[string]time.Time
 	loginLock         chan struct{}
@@ -120,6 +125,7 @@ func openApp(data, root string) (*App, error) {
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,body TEXT);
  CREATE TABLE IF NOT EXISTS admin(id INTEGER PRIMARY KEY,salt TEXT,pass TEXT);
+ CREATE TABLE IF NOT EXISTS xray_nodes(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,secret BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT);
  CREATE TABLE IF NOT EXISTS x_accounts(user INTEGER PRIMARY KEY, secret BLOB NOT NULL, status TEXT NOT NULL, checked INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS bot_sessions(bot TEXT PRIMARY KEY,body BLOB NOT NULL);
@@ -161,7 +167,7 @@ func openApp(data, root string) (*App, error) {
 	return a, nil
 }
 
-func (a *App) close() { a.db.Close(); a.root.Close() }
+func (a *App) close() { a.core.Release(); a.db.Close(); a.root.Close() }
 
 func (a *App) log(format string, v ...any) {
 	msg := fmt.Sprintf(format, v...)
@@ -204,6 +210,8 @@ func (a *App) save(c config.Config) error {
 var tokenRE = regexp.MustCompile(`^[0-9]+:[a-zA-Z0-9_-]+$`)
 
 func (a *App) configure(c config.Config) error {
+	a.exitMu.Lock()
+	defer a.exitMu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if c.Users == nil {
@@ -251,6 +259,9 @@ func (a *App) configure(c config.Config) error {
 	if c.Proxy == "***" {
 		c.Proxy = a.cfg.Proxy
 	}
+	if err := normalizeExit(&c); err != nil {
+		return err
+	}
 	if u, e := url.Parse(c.Proxy); c.Proxy != "" && (e != nil || u.Scheme != "socks5" || u.Hostname() == "" || u.Port() == "") {
 		return errors.New("请使用 socks5:// 代理地址")
 	}
@@ -293,6 +304,22 @@ func (a *App) configure(c config.Config) error {
 			}
 		}
 	}
+	// 探测期间允许调度器和状态查询继续使用旧出口，提交前重新检查配置版本。
+	change := c.NodeID != a.cfg.NodeID || c.Exit == "xray" && !a.core.Alive()
+	var candidate *xray.Process
+	if change && c.Exit == "xray" {
+		a.mu.Unlock()
+		proc, _, err := a.startNode(c.NodeID, true)
+		a.mu.Lock()
+		if err != nil {
+			return err
+		}
+		candidate = proc
+		defer func() { candidate.Release() }()
+		if c.Version != a.cfg.Version || !candidate.Alive() {
+			return errors.New("配置或节点状态已变化，请刷新后重试")
+		}
+	}
 	a.files.Lock()
 	defer a.files.Unlock()
 	for _, s := range c.Stores {
@@ -305,6 +332,10 @@ func (a *App) configure(c config.Config) error {
 	}
 	if e := a.save(c); e != nil {
 		return e
+	}
+	if change {
+		a.core.Release()
+		a.core, candidate, a.coreError = candidate, nil, ""
 	}
 	a.log("管理员更新设置 · %d 个目录 · %d 位用户", len(c.Stores), len(c.Users))
 	return nil
@@ -497,6 +528,7 @@ func (a *App) handler(assets fs.FS) http.Handler {
 				}
 				reply(w, true)
 			})
+			a.nodeRoutes(p)
 			p.Get("/logs", func(w http.ResponseWriter, r *http.Request) {
 				rows, e := a.db.Query("SELECT at,msg FROM logs ORDER BY id DESC LIMIT 300")
 				if e != nil {
@@ -543,6 +575,8 @@ func Run(assets fs.FS) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	a.ctx = ctx
+	a.restoreNode()
+	a.wg.Go(func() { a.watchNode(ctx) })
 	a.wg.Go(func() { a.scheduler(ctx) })
 	a.wg.Go(func() { a.telegram(ctx) })
 	a.wg.Go(func() { a.cleanup(ctx) })

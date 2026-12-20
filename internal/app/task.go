@@ -348,7 +348,12 @@ func (a *App) snapshot() M {
 	defer a.mu.Unlock()
 	cfg := a.cfg
 	proxyHost := ""
-	if u, e := url.Parse(cfg.Proxy); e == nil {
+	if cfg.Exit == "xray" {
+		proxyHost = "Xray · 未就绪"
+		if a.core.Alive() {
+			proxyHost = "Xray · " + a.core.Name
+		}
+	} else if u, e := url.Parse(a.effectiveProxy()); e == nil {
 		proxyHost = u.Host
 	}
 	cfg.Hash = ""
@@ -435,7 +440,7 @@ func (a *App) taskRoutes(p chi.Router) {
 
 // 每个用户只提名最早的等待任务，再按用户 ID 轮转，避免单人批量提交占满队列。
 func (a *App) pick() *Task {
-	if len(a.running) >= a.cfg.Parallel {
+	if len(a.running) >= a.cfg.Parallel || a.cfg.Exit == "xray" && !a.core.Alive() {
 		return nil
 	}
 	counts := map[int64]int{}
@@ -526,7 +531,10 @@ func (a *App) scheduler(ctx context.Context) {
 				}
 				a.notify(j, true)
 				cfg := a.cfg
+				proxy, release := a.acquireProxy()
+				cfg.Proxy = proxy
 				a.wg.Go(func() {
+					defer release()
 					defer cancel()
 					e := a.download(run, j, cfg)
 					a.mu.Lock()

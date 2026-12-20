@@ -84,7 +84,9 @@ func TestWebPublish(t *testing.T) {
 				cfg.Users = []config.User{{ID: 1, Default: spec.Name, Allowed: []string{spec.Name}}}
 				must(t, app.configure(cfg))
 			}
-			app.cfg.Proxy = mediaProxy(t)
+			cfg := app.cfg
+			cfg.Exit, cfg.Proxy = "socks5", mediaProxy(t)
+			must(t, app.configure(cfg))
 			id, err := app.create(1, "http://8.8.8.8/", nil, false)
 			must(t, err)
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -134,7 +136,9 @@ func TestWebPublish(t *testing.T) {
 func TestWebDirectAuto(t *testing.T) {
 	app := testApp(t)
 	settings(t, app)
-	app.cfg.Proxy = mediaProxy(t)
+	cfg := app.cfg
+	cfg.Exit, cfg.Proxy = "socks5", mediaProxy(t)
+	must(t, app.configure(cfg))
 	id, err := app.create(1, "http://8.8.8.8/only.mp4", nil, false)
 	must(t, err)
 	job := app.jobs[id]

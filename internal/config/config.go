@@ -19,6 +19,7 @@ type Config struct {
 	XTitleMaxLength                               int
 	RetryCount, RetryInterval                     int
 	Hash, Token, Proxy                            string
+	Exit, NodeID                                  string
 	Version                                       int
 }
 

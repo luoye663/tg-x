@@ -427,8 +427,10 @@ func (a *App) mediaPreview(ctx context.Context, id, owner int64, version, index 
 	defer cancel()
 	job.Web.previewCancel = cancel
 	job.Web.previewContext = ctx
-	item, proxy := job.Web.Candidates[index], a.cfg.Proxy
+	item := job.Web.Candidates[index]
+	proxy, release := a.acquireProxy()
 	a.mu.Unlock()
+	defer release()
 	data, err := item.Preview(ctx, proxy)
 	a.mu.Lock()
 	defer a.mu.Unlock()

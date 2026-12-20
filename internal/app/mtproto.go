@@ -219,6 +219,7 @@ func (a *App) telegram(ctx context.Context) {
 	for ctx.Err() == nil {
 		a.mu.Lock()
 		c := a.cfg
+		c.Proxy = a.effectiveProxy()
 		a.mu.Unlock()
 		if c.APIID > 0 {
 			started := time.Now()
@@ -343,6 +344,7 @@ func (a *App) connect(parent context.Context, c config.Config) error {
 			case <-tick.C:
 				a.mu.Lock()
 				n := a.cfg
+				n.Proxy = a.effectiveProxy()
 				a.mu.Unlock()
 				if n.APIID != c.APIID || n.Token != c.Token || n.Hash != c.Hash || n.Proxy != c.Proxy {
 					cancel()

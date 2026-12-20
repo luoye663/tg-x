@@ -64,7 +64,7 @@ func (a *App) initVault() error {
 	key, e := os.ReadFile(keyfile)
 	if os.IsNotExist(e) {
 		var n int
-		if err := a.db.QueryRow("SELECT count(*) FROM x_accounts").Scan(&n); err != nil {
+		if err := a.db.QueryRow("SELECT (SELECT count(*) FROM x_accounts)+(SELECT count(*) FROM xray_nodes)").Scan(&n); err != nil {
 			return err
 		}
 		if n != 0 {
@@ -461,8 +461,9 @@ func (a *App) accountRoutes(p chi.Router) {
 			}
 			defer a.closeX(s)
 			a.mu.Lock()
-			proxy := a.cfg.Proxy
+			proxy, release := a.acquireProxy()
 			a.mu.Unlock()
+			defer release()
 			a.recordVerification(s, s.verify(proxy))
 			reply(w, a.xStatus(id(r)))
 		})

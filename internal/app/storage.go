@@ -369,8 +369,10 @@ func (a *App) testProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Proxy == "***" {
 		a.mu.Lock()
-		in.Proxy = a.cfg.Proxy
+		proxy, release := a.acquireProxy()
+		in.Proxy = proxy
 		a.mu.Unlock()
+		defer release()
 	}
 	u, e := url.Parse(in.Proxy)
 	if e != nil || u.Scheme != "socks5" || u.Hostname() == "" || u.Port() == "" {

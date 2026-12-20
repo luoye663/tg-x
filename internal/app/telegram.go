@@ -92,7 +92,10 @@ func (a *App) message(b *Bot, ev event) {
 		}
 		send(a.personal(ev.User, args))
 	case "/filemode":
-		send("文件命名", buttons{{{"原名优先", "/pref file original"}, {"说明优先", "/pref file caption"}, {"来源编号", "/pref file source"}}})
+		send("文件命名", buttons{
+			{{"原名优先", "/pref file original"}, {"任务编号 + 原名", "/pref file sequence"}},
+			{{"说明优先", "/pref file caption"}, {"来源编号", "/pref file source"}},
+		})
 	case "/foldermode":
 		send("目录命名", buttons{{{"说明优先", "/pref folder caption"}, {"日期加说明", "/pref folder date"}, {"来源编号", "/pref folder source"}}})
 	case "/xmode":
@@ -448,7 +451,7 @@ func (a *App) personal(id int64, args []string) (string, buttons) {
 	if p.Group == "off" {
 		group, other = "关闭", "on"
 	}
-	names := map[string]string{"original": "原名优先", "caption": "说明优先", "source": "来源编号", "date": "日期加说明"}
+	names := map[string]string{"original": "原名优先", "sequence": "任务编号 + 原名", "caption": "说明优先", "source": "来源编号", "date": "日期加说明"}
 	status := a.xStatus(id)
 	mode := map[string]string{"": "每次询问", "ask": "每次询问", "auto": "自动使用", "never": "从不使用"}[u.XAccess]
 	text := fmt.Sprintf("个人设置\n存储目录 · %s\n分组保存 · %s\n文件命名 · %s\n目录命名 · %s\nX 登录状态 · %s\n归档设置仅影响新任务。", u.Default, group, names[p.File], names[p.Folder], status.Status)

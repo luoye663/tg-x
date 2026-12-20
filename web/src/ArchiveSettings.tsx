@@ -13,7 +13,7 @@ import { Button, Field, api, client, date, run, type Prefs } from "./common";
 const modes = {
   Ask: { auto: "使用默认命名", ask: "有说明时询问" },
   Group: { on: "每组独立目录", off: "平铺保存" },
-  File: { original: "原名优先", caption: "说明优先", source: "来源编号" },
+  File: { original: "原名优先", sequence: "任务编号 + 原名", caption: "说明优先", source: "来源编号" },
   Folder: { caption: "说明优先", date: "日期加说明", source: "来源编号" },
 };
 const names = {
@@ -61,6 +61,7 @@ export function ArchiveSettings({
       <small>
         仅对新任务生效。单文件直接保存，说明使用 Telegram 附文或 X
         正文的首个有效行。无说明时自动回退。
+        任务编号按提交顺序排列，例如 000056_旅行.mp4，同组文件加序号，如 000057-01_日落.jpg。
       </small>
     </div>
   );

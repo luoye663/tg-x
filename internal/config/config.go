@@ -69,7 +69,7 @@ type Preferences struct{ Group, File, Folder, Ask string }
 func DefaultPreferences() Preferences { return Preferences{"on", "original", "caption", "auto"} }
 
 func (p Preferences) Valid() bool {
-	return slices.Contains([]string{"", "auto", "ask"}, p.Ask) && slices.Contains([]string{"", "on", "off"}, p.Group) && slices.Contains([]string{"", "original", "caption", "source"}, p.File) && slices.Contains([]string{"", "caption", "date", "source"}, p.Folder)
+	return slices.Contains([]string{"", "auto", "ask"}, p.Ask) && slices.Contains([]string{"", "on", "off"}, p.Group) && slices.Contains([]string{"", "original", "sequence", "caption", "source"}, p.File) && slices.Contains([]string{"", "caption", "date", "source"}, p.Folder)
 }
 
 func (p Preferences) Inherit(base Preferences) Preferences {

@@ -44,6 +44,65 @@ func seedAlbum(t *testing.T, a *App) *Task {
 	return j
 }
 
+func TestSequenceNaming(t *testing.T) {
+	policy := config.DefaultPreferences()
+	policy.File = "sequence"
+	cfg := config.Config{Defaults: policy, Users: []config.User{{ID: 1}, {ID: 2, Prefs: config.Preferences{File: "original"}}}}
+	if !policy.Valid() || cfg.Preferences(1).File != "sequence" || cfg.Preferences(2).File != "original" {
+		t.Fatal("个人偏好应能继承或覆盖编号规则")
+	}
+	for _, test := range []struct {
+		source string
+		item   transfer.Item
+		want   string
+	}{
+		{"Telegram", transfer.Item{Name: "旅行.mp4", Caption: "附文"}, "000056_旅行.mp4"},
+		{"Telegram", transfer.Item{Name: "photo_12.jpg", Generated: true}, "000056_photo_12.jpg"},
+		{"Telegram", transfer.Item{Name: "000056_视频.mp4"}, "000056_000056_视频.mp4"},
+		{"X", transfer.Item{Name: "X_42_01.jpg", Original: "X_42_01.jpg", Generated: true, Caption: "日落"}, "000056_日落.jpg"},
+		{"Web", transfer.Item{Name: "video.mp4", Caption: "网页标题"}, "000056_网页标题.mp4"},
+		{"Web", transfer.Item{Name: "video.mp4"}, "000056_video.mp4"},
+	} {
+		job := Task{ID: 56, Source: test.source, Policy: policy, Items: []transfer.Item{test.item}}
+		for range 2 {
+			job.naming()
+			if job.Items[0].Name != test.want {
+				t.Fatalf("%s: %q，预期 %q", test.source, job.Items[0].Name, test.want)
+			}
+		}
+	}
+}
+
+func TestSequenceAlbumAndOverrides(t *testing.T) {
+	job := Task{ID: 57, Source: "Telegram", Policy: config.DefaultPreferences(), Items: sampleAlbum()}
+	job.Policy.File = "sequence"
+	if got := job.nameCandidate("default"); got != "000057-01_海边日落 🌅.jpg 等 2 项" {
+		t.Fatal(got)
+	}
+	for mode, want := range map[string]string{
+		"default": "000057-02_movie.mp4", "folder": "000057-02_movie.mp4",
+		"caption": "海边日落 🌅_02.mp4", "original": "movie.mp4", "file": "自定义_02.mp4", "both": "自定义_02.mp4",
+	} {
+		job.Items = sampleAlbum()
+		job.Choice = NameChoice{Mode: mode, Text: "自定义"}
+		job.naming()
+		if job.Items[1].Name != want {
+			t.Fatalf("%s: %s", mode, job.Items[1].Name)
+		}
+	}
+	job.ID, job.Choice = 1000000, NameChoice{}
+	job.Items = make([]transfer.Item, 100)
+	for index := range job.Items {
+		job.Items[index].Name = strings.Repeat("海🌅", 80) + ".mp4"
+	}
+	job.naming()
+	for index, item := range job.Items {
+		if !strings.HasPrefix(item.Name, fmt.Sprintf("1000000-%03d_", index+1)) || !strings.HasSuffix(item.Name, ".mp4") || len(item.Name) > 184 || !utf8.ValidString(item.Name) {
+			t.Fatal(item.Name)
+		}
+	}
+}
+
 func TestNamesSnapshotAndFallback(t *testing.T) {
 	a := testApp(t)
 	settings(t, a)

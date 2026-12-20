@@ -73,6 +73,13 @@ func (j *Task) naming() {
 	}
 	j.readTitle()
 	multi := len(j.Items) > 1
+	sequence := j.Policy.File == "sequence" && (j.Choice.Mode == "" || j.Choice.Mode == "default" || j.Choice.Mode == "folder")
+	var taskNumber string
+	var width int
+	if sequence {
+		taskNumber = fmt.Sprintf("%06d", j.ID)
+		width = max(2, len(strconv.Itoa(len(j.Items))))
+	}
 	for i := range j.Items {
 		it := &j.Items[i]
 		if it.Original == "" && !it.Generated {
@@ -83,11 +90,24 @@ func (j *Task) naming() {
 			ext = ""
 		}
 		base := strings.TrimSuffix(it.Name, ext)
+		prefix := ""
+		if sequence {
+			prefix = taskNumber + "_"
+			if multi {
+				prefix = fmt.Sprintf("%s-%0*d_", taskNumber, width, i+1)
+			}
+			// 重试时 Name 可能已带编号；有原名时从原名重建，避免误删原名自带的数字。
+			if it.Original != "" {
+				base = strings.TrimSuffix(fileutil.Filename(it.Original), ext)
+			} else {
+				base = strings.TrimPrefix(base, prefix)
+			}
+		}
 		title := j.Title
 		if j.Choice.Mode == "file" || j.Choice.Mode == "both" {
 			title = j.Choice.Text
 		}
-		if multi && title != "" {
+		if multi && title != "" && !sequence {
 			suffix := fmt.Sprintf("_%02d", i+1)
 			title = fileutil.Shorten(title, 180-len(suffix)) + suffix
 		}
@@ -105,10 +125,10 @@ func (j *Task) naming() {
 		case j.Policy.File == "source" && j.Source == "Web":
 			base = fmt.Sprintf("web_%d_%02d", j.ID, i+1)
 		// 网页媒体原名常是播放器生成的编号，默认优先使用网页标题。
-		case title != "" && (j.Policy.File == "caption" || j.Policy.File == "original" && (it.Generated || j.Source == "Web")):
+		case title != "" && (j.Policy.File == "caption" || (j.Policy.File == "original" || sequence) && (it.Generated || j.Source == "Web")):
 			base = title
 		}
-		it.Name = fileutil.Shorten(fileutil.Filename(base), 180) + ext
+		it.Name = prefix + fileutil.Shorten(fileutil.Filename(base), 180-len(prefix)) + ext
 	}
 }
 

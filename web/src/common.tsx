@@ -63,6 +63,8 @@ export type Config = {
   Token: string;
   Hash: string;
   Proxy: string;
+  Exit: "" | "direct" | "socks5" | "xray";
+  NodeID: string;
   Version: number;
 };
 export type Task = {

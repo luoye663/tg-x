@@ -177,7 +177,7 @@ export function XAccount({ id, proxy }: { id: number; proxy: string }) {
       {data?.Detail && <p role="status">{data.Detail}</p>}
       <div className="p-4 bg-muted rounded-xl space-y-1">
         <b>Telegram ID · {id}</b>
-        <small>系统网络 · {proxy ? "SOCKS5 · " + proxy : "直连"}</small>
+        <small>系统网络 · {proxy.startsWith("Xray · ") ? proxy : proxy ? "SOCKS5 · " + proxy : "直连"}</small>
         {proxy && <ProxyTest />}
         <small>
           最近验证 · {data?.Checked ? date(data.Checked) : "暂无记录"}

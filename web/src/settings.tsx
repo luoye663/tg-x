@@ -1,4 +1,5 @@
-import { StorageEditor, ProxyTest, kinds } from "./StorageEditor";
+import { StorageEditor, kinds } from "./StorageEditor";
+import { NetworkExit } from "./NetworkExit";
 import { ArchiveSettings, readPrefs, XAccount } from "./ArchiveSettings";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -414,6 +415,9 @@ export function Settings({ s }: { s: State }) {
             next[k] = Number(data.get(k));
           for (const k of ["Hash", "Token", "Proxy"] as const)
             next[k] = String(data.get(k)).trim();
+          const exit = String(data.get("Exit"));
+          next.Exit = exit === "direct" || exit === "socks5" ? exit : "xray";
+          next.NodeID = next.Exit === "xray" ? exit : "";
           save(next);
         }}
       >
@@ -425,7 +429,7 @@ export function Settings({ s }: { s: State }) {
             </h2>
             <span className="pill">{s.status}</span>
           </div>
-          <div className="grid gap-4 md:grid-cols-2 min-[1800px]:grid-cols-4">
+          <div className="grid gap-4 md:grid-cols-3">
             <Field label="API ID">
               <Input
                 type="number"
@@ -446,22 +450,13 @@ export function Settings({ s }: { s: State }) {
               value={c.Token}
               placeholder="来自 @BotFather"
             />
-            <Field label="SOCKS5 代理（可选）">
-              <Input
-                spellCheck={false}
-                name="Proxy"
-                defaultValue={c.Proxy}
-                placeholder="socks5://host:port"
-                autoComplete="off"
-              />
-            </Field>
           </div>
-          <ProxyTest />
           <small>
             保存后自动连接。API ID 和 API Hash 来自
             my.telegram.org，机器人令牌由 @BotFather 创建。
           </small>
         </Card>
+        <NetworkExit config={c} />
         <Card className="p-6">
           <ArchiveSettings prefs={c.Defaults} />
         </Card>

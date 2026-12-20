@@ -37,6 +37,7 @@ import (
 
 // 同时使用两个锁时必须先取得 mu，再取得 files。网络传输期间不持有这两个锁。
 type App struct {
+	networkState
 	ctx         context.Context
 	storeVault  cipher.AEAD
 	remotes     map[string]*remoteDisk
@@ -126,6 +127,7 @@ func openApp(data, root string) (*App, error) {
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,body TEXT);
  CREATE TABLE IF NOT EXISTS admin(id INTEGER PRIMARY KEY,salt TEXT,pass TEXT);
  CREATE TABLE IF NOT EXISTS xray_nodes(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,secret BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS network_rules(id INTEGER PRIMARY KEY,body BLOB,updated INTEGER,failed INTEGER,failure TEXT);
  CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT);
  CREATE TABLE IF NOT EXISTS x_accounts(user INTEGER PRIMARY KEY, secret BLOB NOT NULL, status TEXT NOT NULL, checked INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS bot_sessions(bot TEXT PRIMARY KEY,body BLOB NOT NULL);
@@ -137,6 +139,9 @@ func openApp(data, root string) (*App, error) {
 	}
 	a := &App{localStorage: localStorage{r}, data: data, root: r, db: db, cfg: config.Config{Defaults: config.DefaultPreferences(), Parallel: 3, PerUser: 1, Interval: 5, XTitleMaxLength: 40, RetryCount: 3, RetryInterval: 6, ReserveMB: 1024, Users: []config.User{}, Stores: []config.Storage{}}, sessions: map[string]time.Time{}, loginLock: make(chan struct{}, 1), jobs: map[int64]*Task{}, running: map[int64]context.CancelFunc{}, status: "未配置"}
 	a.cfg.Web = config.DefaultWeb()
+	a.ctx = context.Background()
+	a.cfg.ProxyDNS = config.ProxyDNS{Enabled: true, URL: "https://cloudflare-dns.com/dns-query"}
+	a.cfg.ChinaBypass = config.ChinaBypass{DownloadExit: "xray", AutoUpdate: true, IntervalHours: 24}
 	if err = a.initVault(); err != nil {
 		a.close()
 		return nil, err
@@ -164,10 +169,19 @@ func openApp(data, root string) (*App, error) {
 	if err = a.loadTasks(); err != nil {
 		return nil, err
 	}
+	if err = a.loadNetwork(); err != nil {
+		a.close()
+		return nil, err
+	}
 	return a, nil
 }
 
-func (a *App) close() { a.core.Release(); a.db.Close(); a.root.Close() }
+func (a *App) close() {
+	a.gate.Release()
+	a.core.Release()
+	a.db.Close()
+	a.root.Close()
+}
 
 func (a *App) log(format string, v ...any) {
 	msg := fmt.Sprintf(format, v...)
@@ -178,12 +192,19 @@ func (a *App) log(format string, v ...any) {
 }
 
 func (a *App) save(c config.Config) error {
+	return a.saveWithRules(c, nil)
+}
+
+func (a *App) saveWithRules(c config.Config, update *ruleUpdate) error {
 	c.Version++
 	tx, err := a.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err = update.save(tx); err != nil {
+		return err
+	}
 	if _, err = tx.Exec("INSERT OR REPLACE INTO settings VALUES(1,?)", encode(c)); err != nil {
 		return err
 	}
@@ -204,6 +225,9 @@ func (a *App) save(c config.Config) error {
 		a.revokeX(id)
 	}
 	a.cfg = c
+	if update != nil {
+		a.installRules(update)
+	}
 	return nil
 }
 
@@ -262,6 +286,9 @@ func (a *App) configure(c config.Config) error {
 	if err := normalizeExit(&c); err != nil {
 		return err
 	}
+	if err := validateNetwork(&c, a.cfg); err != nil {
+		return err
+	}
 	if u, e := url.Parse(c.Proxy); c.Proxy != "" && (e != nil || u.Scheme != "socks5" || u.Hostname() == "" || u.Port() == "") {
 		return errors.New("请使用 socks5:// 代理地址")
 	}
@@ -309,7 +336,7 @@ func (a *App) configure(c config.Config) error {
 	var candidate *xray.Process
 	if change && c.Exit == "xray" {
 		a.mu.Unlock()
-		proc, _, err := a.startNode(c.NodeID, true)
+		proc, _, err := a.startNode(c.NodeID, true, c)
 		a.mu.Lock()
 		if err != nil {
 			return err
@@ -319,6 +346,26 @@ func (a *App) configure(c config.Config) error {
 		if c.Version != a.cfg.Version || !candidate.Alive() {
 			return errors.New("配置或节点状态已变化，请刷新后重试")
 		}
+	}
+	proc := a.core
+	if change {
+		proc = candidate
+	}
+	update, err := a.prepareRules(c, proc)
+	if err != nil {
+		return err
+	}
+	if c.Version != a.cfg.Version || c.Exit == "xray" && !proc.Alive() {
+		return errors.New("配置或节点状态已变化，请刷新后重试")
+	}
+	replaceGateway := change || c.Exit != a.cfg.Exit || c.Proxy != a.cfg.Proxy || c.ProxyDNS != a.cfg.ProxyDNS || c.ChinaBypass.Enabled != a.cfg.ChinaBypass.Enabled
+	gate := a.gate
+	if replaceGateway {
+		gate, err = a.newGateway(c, proc)
+		if err != nil {
+			return err
+		}
+		defer func() { gate.Release() }()
 	}
 	a.files.Lock()
 	defer a.files.Unlock()
@@ -330,8 +377,12 @@ func (a *App) configure(c config.Config) error {
 			return e
 		}
 	}
-	if e := a.save(c); e != nil {
+	if e := a.saveWithRules(c, update); e != nil {
 		return e
+	}
+	if replaceGateway {
+		a.gate.Release()
+		a.gate, gate = gate, nil
 	}
 	if change {
 		a.core.Release()
@@ -529,6 +580,7 @@ func (a *App) handler(assets fs.FS) http.Handler {
 				reply(w, true)
 			})
 			a.nodeRoutes(p)
+			a.networkRoutes(p)
 			p.Get("/logs", func(w http.ResponseWriter, r *http.Request) {
 				rows, e := a.db.Query("SELECT at,msg FROM logs ORDER BY id DESC LIMIT 300")
 				if e != nil {
@@ -577,6 +629,7 @@ func Run(assets fs.FS) {
 	a.ctx = ctx
 	a.restoreNode()
 	a.wg.Go(func() { a.watchNode(ctx) })
+	a.wg.Go(func() { a.watchRules(ctx) })
 	a.wg.Go(func() { a.scheduler(ctx) })
 	a.wg.Go(func() { a.telegram(ctx) })
 	a.wg.Go(func() { a.cleanup(ctx) })

@@ -11,6 +11,8 @@ type User struct {
 }
 
 type Config struct {
+	ProxyDNS                                      ProxyDNS
+	ChinaBypass                                   ChinaBypass
 	Web                                           WebSettings
 	Defaults                                      Preferences
 	Users                                         []User
@@ -21,6 +23,18 @@ type Config struct {
 	Hash, Token, Proxy                            string
 	Exit, NodeID                                  string
 	Version                                       int
+}
+
+type ProxyDNS struct {
+	Enabled bool
+	URL     string
+}
+
+type ChinaBypass struct {
+	Enabled, AutoUpdate bool
+	URLs                []string
+	DownloadExit        string
+	IntervalHours       int
 }
 
 type WebSettings struct {

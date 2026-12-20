@@ -22,8 +22,8 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"tg-x/internal/config"
+	"tg-x/internal/egress"
 	"tg-x/internal/fileutil"
-	"tg-x/internal/xmedia"
 )
 
 type storageInput struct {
@@ -369,28 +369,23 @@ func (a *App) testProxy(w http.ResponseWriter, r *http.Request) {
 	if !read(w, r, &in) {
 		return
 	}
+	a.mu.Lock()
+	doh := dohURL(a.cfg)
 	if in.Proxy == "***" {
-		a.mu.Lock()
 		proxy, release := a.acquireProxy()
-		in.Proxy = proxy
-		a.mu.Unlock()
+		in.Proxy, doh = proxy, ""
 		defer release()
 	}
+	a.mu.Unlock()
 	u, e := url.Parse(in.Proxy)
 	if e != nil || u.Scheme != "socks5" || u.Hostname() == "" || u.Port() == "" {
 		reject(w, errors.New("请先配置 SOCKS5 代理"))
 		return
 	}
-	client, e := xmedia.Client(in.Proxy)
-	if e != nil {
-		reject(w, e)
-		return
-	}
-	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	start := time.Now()
-	if err := probeX(ctx, client); err != nil {
+	if err := probeUpstream(ctx, in.Proxy, doh); err != nil {
 		reject(w, err)
 		return
 	}
@@ -406,6 +401,8 @@ func probeX(ctx context.Context, client *http.Client) error {
 		var certificate *tls.CertificateVerificationError
 		msg := strings.ToLower(err.Error())
 		switch {
+		case errors.Is(err, egress.ErrDNS):
+			return egress.ErrDNS
 		case errors.As(err, &network) && network.Timeout():
 			return errors.New("代理连接超时，请检查地址和网络")
 		case errors.As(err, &certificate):

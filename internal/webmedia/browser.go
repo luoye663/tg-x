@@ -50,6 +50,7 @@ func (scan *scan) browse(ctx context.Context) ([]candidate, error) {
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.ExecPath(binary), chromedp.ProxyServer(scan.gateway), chromedp.UserAgent(userAgent),
 		chromedp.Flag("proxy-bypass-list", "<-loopback>"), chromedp.Flag("disable-quic", true),
+		chromedp.Flag("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"),
 		chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"),
 		chromedp.Flag("disable-popup-blocking", false), chromedp.Flag("autoplay-policy", "no-user-gesture-required"),
 		chromedp.Env("TGX_SETUP_KEY=", "TGX_DATA=", "TGX_ROOT=", "HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY="),

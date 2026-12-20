@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"tg-x/internal/config"
+	"tg-x/internal/egress"
 	"tg-x/internal/xmedia"
 	"tg-x/internal/xray"
 )
@@ -41,6 +42,9 @@ func normalizeExit(cfg *config.Config) error {
 
 // 调用者持有 a.mu；空地址表示直连，内核离线时必须返回不可连接的本地出口。
 func (a *App) effectiveProxy() string {
+	if a.gate != nil && (a.cfg.Exit != "xray" || a.core.Alive()) {
+		return a.gate.Proxy
+	}
 	switch a.cfg.Exit {
 	case "direct":
 		return ""
@@ -56,29 +60,40 @@ func (a *App) effectiveProxy() string {
 
 func (a *App) acquireProxy() (string, func()) {
 	proxy := a.effectiveProxy()
+	gate := a.gate
+	gate.Acquire()
 	if a.cfg.Exit == "xray" && a.core != nil {
-		return proxy, a.core.Acquire()
+		release := a.core.Acquire()
+		return proxy, func() { gate.Release(); release() }
 	}
-	return proxy, func() {}
+	return proxy, gate.Release
 }
 
 func (a *App) restoreNode() bool {
 	a.exitMu.Lock()
 	defer a.exitMu.Unlock()
 	a.mu.Lock()
-	id := a.cfg.NodeID
+	cfg := a.cfg
 	needed := a.cfg.Exit == "xray" && !a.core.Alive()
 	a.mu.Unlock()
 	if !needed {
 		return true
 	}
-	proc, _, err := a.startNode(id, false)
+	proc, _, err := a.startNode(cfg.NodeID, false, cfg)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err != nil {
 		a.coreError = err.Error()
 		return false
 	}
+	gate, err := a.newGateway(cfg, proc)
+	if err != nil {
+		proc.Release()
+		a.coreError = err.Error()
+		return false
+	}
+	a.gate.Release()
+	a.gate = gate
 	a.core.Release()
 	a.core, a.coreError = proc, ""
 	return true
@@ -113,7 +128,7 @@ func (a *App) nodeLink(id string) (string, string, error) {
 	return name, string(link), nil
 }
 
-func (a *App) startNode(id string, test bool) (*xray.Process, int64, error) {
+func (a *App) startNode(id string, test bool, cfg config.Config) (*xray.Process, int64, error) {
 	name, link, err := a.nodeLink(id)
 	if err != nil {
 		return nil, 0, err
@@ -124,13 +139,13 @@ func (a *App) startNode(id string, test bool) (*xray.Process, int64, error) {
 	}
 	node.Name = name
 	if test {
-		return a.probeNode(a.ctx, node)
+		return a.probeNode(a.ctx, node, cfg)
 	}
 	proc, err := xray.Start(a.ctx, node)
 	return proc, 0, err
 }
 
-func (a *App) probeNode(parent context.Context, node xray.Node) (*xray.Process, int64, error) {
+func (a *App) probeNode(parent context.Context, node xray.Node, cfg config.Config) (*xray.Process, int64, error) {
 	if !a.probeMu.TryLock() {
 		return nil, 0, errors.New("正在检测节点，请稍后重试")
 	}
@@ -142,11 +157,7 @@ func (a *App) probeNode(parent context.Context, node xray.Node) (*xray.Process, 
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
 	start := time.Now()
-	client, err := xmedia.Client(proc.Proxy)
-	if err == nil {
-		err = probeX(ctx, client)
-		client.CloseIdleConnections()
-	}
+	err = probeUpstream(ctx, proc.Proxy, dohURL(cfg))
 	if err != nil || !proc.Alive() {
 		proc.Release()
 		if err == nil {
@@ -155,6 +166,23 @@ func (a *App) probeNode(parent context.Context, node xray.Node) (*xray.Process, 
 		return nil, 0, err
 	}
 	return proc, time.Since(start).Milliseconds(), nil
+}
+
+func probeUpstream(ctx context.Context, upstream, doh string) error {
+	client, err := xmedia.Client(upstream)
+	if err != nil {
+		return err
+	}
+	if doh != "" {
+		router, err := egress.NewRouter(upstream, doh, nil)
+		if err != nil {
+			return err
+		}
+		defer router.Close()
+		client.Transport = &http.Transport{DialContext: router.DialContext}
+	}
+	defer client.CloseIdleConnections()
+	return probeX(ctx, client)
 }
 
 type nodeInput struct {
@@ -201,6 +229,7 @@ func (a *App) saveNode(ctx context.Context, input nodeInput, remove bool) error 
 	defer a.exitMu.Unlock()
 	a.mu.Lock()
 	active := input.ID != "" && input.ID == a.cfg.NodeID
+	cfg := a.cfg
 	a.mu.Unlock()
 	if remove {
 		if active {
@@ -218,11 +247,19 @@ func (a *App) saveNode(ctx context.Context, input nodeInput, remove bool) error 
 	}
 	var candidate *xray.Process
 	if active && (strings.TrimSpace(input.Link) != "" || input.Fields != nil) {
-		candidate, _, err = a.probeNode(ctx, node)
+		candidate, _, err = a.probeNode(ctx, node, cfg)
 		if err != nil {
 			return err
 		}
 		defer func() { candidate.Release() }()
+	}
+	var gate *egress.Gateway
+	if candidate != nil {
+		gate, err = a.newGateway(cfg, candidate)
+		if err != nil {
+			return err
+		}
+		defer func() { gate.Release() }()
 	}
 	secret := a.vault.Seal(nil, nil, []byte(link), []byte("tg-x/node/"+input.ID))
 	a.mu.Lock()
@@ -233,6 +270,8 @@ func (a *App) saveNode(ctx context.Context, input nodeInput, remove bool) error 
 		return errors.New("节点保存失败，请检查名称是否重复")
 	}
 	if candidate != nil {
+		a.gate.Release()
+		a.gate, gate = gate, nil
 		a.core.Release()
 		a.core, candidate, a.coreError = candidate, nil, ""
 	} else if active && a.core != nil {
@@ -323,7 +362,10 @@ func (a *App) nodeRoutes(router chi.Router) {
 			reject(w, err)
 			return
 		}
-		proc, latency, err := a.probeNode(r.Context(), node)
+		a.mu.Lock()
+		cfg := a.cfg
+		a.mu.Unlock()
+		proc, latency, err := a.probeNode(r.Context(), node, cfg)
 		if err != nil {
 			reject(w, err)
 			return

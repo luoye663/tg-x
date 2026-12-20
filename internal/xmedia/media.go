@@ -82,7 +82,7 @@ func ProxyArgs(proxy string) []string {
 	if proxy == "" {
 		return nil
 	}
-	return []string{"--proxy", proxy}
+	return []string{"--proxy", strings.Replace(proxy, "socks5://", "socks5h://", 1)}
 }
 
 // 混合帖可能只解析出第一项，优先取嵌入页面的完整媒体列表。转帖会返回原帖 ID。

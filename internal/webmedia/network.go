@@ -13,28 +13,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/net/proxy"
 	"golang.org/x/net/publicsuffix"
+
+	"tg-x/internal/egress"
 )
 
-var ErrAddress = errors.New("仅支持公网 HTTP / HTTPS 地址")
-
-var reserved = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("168.63.129.16/32"), netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
-}
-
-func public(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" || ip.Is6() && !netip.MustParsePrefix("2000::/3").Contains(ip) {
-		return false
-	}
-	for _, block := range reserved {
-		if block.Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
+var ErrAddress = egress.ErrAddress
 
 func Valid(link string) bool {
 	parsed, err := url.Parse(link)
@@ -43,7 +27,7 @@ func Valid(link string) bool {
 	}
 	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return public(ip)
+		return egress.Public(ip)
 	}
 	return strings.Contains(host, ".") && !strings.HasSuffix(host, ".localhost") && !strings.HasSuffix(host, ".local")
 }
@@ -83,46 +67,11 @@ func (sess *session) relay(dst io.Writer, src io.Reader) {
 }
 
 func open(ctx context.Context, upstream string) (*session, error) {
-	direct := &net.Dialer{Timeout: 12 * time.Second}
-	var dialer proxy.ContextDialer = direct
-	if upstream != "" {
-		address, err := url.Parse(upstream)
-		if err != nil || address.Scheme != "socks5" {
-			return nil, ErrAddress
-		}
-		socks, err := proxy.FromURL(address, direct)
-		if err != nil {
-			return nil, ErrAddress
-		}
-		var ok bool
-		dialer, ok = socks.(proxy.ContextDialer)
-		if !ok {
-			return nil, ErrAddress
-		}
+	router, err := egress.WebRouter(upstream)
+	if err != nil {
+		return nil, ErrAddress
 	}
-	// 直接连接和 SOCKS5 均只拨号到已核验的具体 IP，避免二次解析改变目标。
-	transport := &http.Transport{ResponseHeaderTimeout: 15 * time.Second, TLSHandshakeTimeout: 10 * time.Second, MaxResponseHeaderBytes: 1 << 20, IdleConnTimeout: 30 * time.Second, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, ErrAddress
-		}
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		if err != nil {
-			return nil, err
-		}
-		for _, ip := range ips {
-			if !public(ip) {
-				return nil, ErrAddress
-			}
-		}
-		for _, ip := range ips {
-			conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip.Unmap().String(), port))
-			if err == nil {
-				return conn, nil
-			}
-		}
-		return nil, errors.New("媒体服务器连接失败")
-	}}
+	transport := &http.Transport{ResponseHeaderTimeout: 15 * time.Second, TLSHandshakeTimeout: 10 * time.Second, MaxResponseHeaderBytes: 1 << 20, IdleConnTimeout: 30 * time.Second, DialContext: router.DialContext}
 	jar, _ := cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
 	client := &http.Client{Transport: transport, Jar: jar, CheckRedirect: func(req *http.Request, previous []*http.Request) error {
 		if len(previous) > 8 || !Valid(req.URL.String()) {

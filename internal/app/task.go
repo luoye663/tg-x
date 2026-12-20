@@ -353,11 +353,13 @@ func (a *App) snapshot() M {
 		if a.core.Alive() {
 			proxyHost = "Xray · " + a.core.Name
 		}
-	} else if u, e := url.Parse(a.effectiveProxy()); e == nil {
+	} else if u, e := url.Parse(cfg.Proxy); e == nil && cfg.Exit != "direct" {
 		proxyHost = u.Host
 	}
 	cfg.Hash = ""
 	cfg.Token = ""
+	cfg.ProxyDNS.URL = "***"
+	cfg.ChinaBypass.URLs = nil
 	if cfg.Proxy != "" {
 		cfg.Proxy = "***"
 	}

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Network, Plus } from "lucide-react";
-import { api, Button, Card, Field, Input, Modal, run, toast, type Config } from "./common";
+import { api, Button, Card, date, Field, Input, Modal, run, toast, type Config } from "./common";
 import { ProxyTest } from "./StorageEditor";
 
 type NodeInfo = {
@@ -92,6 +92,7 @@ export function NetworkExit({ config }: { config: Config }) {
       </div>
       {selected && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => test(selected.ID)}>测试所选出口</Button>}
       <small>保存系统设置后切换出口。选择新节点时会先测试访问 X，失败则保留原出口。</small>
+      <NetworkPolicy config={config} />
       <div className="row">
         <b>Xray 节点</b>
         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => edit(null)}><Plus />添加节点</Button>
@@ -114,6 +115,81 @@ export function NetworkExit({ config }: { config: Config }) {
         document.body,
       )}
     </Card>
+  );
+}
+
+type RuleStatus = {
+  updated: number;
+  next: number;
+  failure: string;
+  loading: boolean;
+  paused: boolean;
+  ipv4: number;
+  ipv6: number;
+};
+
+function NetworkPolicy({ config }: { config: Config }) {
+  const policy = config.ChinaBypass;
+  const [dns, setDNS] = useState(config.ProxyDNS.Enabled);
+  const [enabled, setEnabled] = useState(policy.Enabled);
+  const [busy, setBusy] = useState(false);
+  const { data, error, refetch } = useQuery({
+    queryKey: ["networkRules", config.Version],
+    queryFn: () => api<RuleStatus>("/network/rules"),
+    enabled: policy.Enabled,
+    refetchInterval: 10000,
+  });
+  async function refresh() {
+    setBusy(true);
+    await run(() => api("/network/rules/refresh", {}), "大陆 IP 规则已更新");
+    await refetch();
+    setBusy(false);
+  }
+  return (
+    <div className="space-y-4 border-y py-4">
+      <label>
+        <input type="checkbox" name="proxyDNS" checked={dns} onChange={(event) => setDNS(event.target.checked)} /> 通过代理解析 DNS
+      </label>
+      <div hidden={!dns} className="space-y-2">
+        <Field label="DoH 服务地址">
+          <Input name="dohURL" required={dns} autoComplete="off" spellCheck={false} defaultValue={config.ProxyDNS.URL} />
+        </Field>
+        <small>适用于 SOCKS5 和 Xray。解析失败时不回退到本地 DNS。</small>
+      </div>
+      <label>
+        <input type="checkbox" name="chinaBypass" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /> 绕过中国大陆（仅 Xray）
+      </label>
+      <div hidden={!enabled} className="space-y-3">
+        <Field label="大陆 IP 列表 URL（每行一个 HTTPS 地址）">
+          <textarea name="ruleURLs" required={enabled} spellCheck={false} rows={3} className="w-full rounded-lg border p-3" defaultValue={policy.URLs?.join("\n") ?? ""} placeholder="https://example.com/china-ip.txt" />
+        </Field>
+        <small>所有 Xray 节点共用。列表每行一个 IPv4、IPv6 地址或 CIDR，匹配的公网 IP 从容器直连。</small>
+        <div className="grid gap-4 md:grid-cols-2">
+          <Field label="规则下载出口">
+            <select name="ruleExit" defaultValue={policy.DownloadExit}>
+              <option value="xray">通过 Xray 节点</option>
+              <option value="direct">直连</option>
+            </select>
+          </Field>
+          <Field label="更新间隔（1–720 小时）">
+            <Input name="ruleHours" type="number" min={1} max={720} required defaultValue={policy.IntervalHours} />
+          </Field>
+        </div>
+        <label><input name="ruleAuto" type="checkbox" defaultChecked={policy.AutoUpdate} /> 自动更新</label>
+        <small>首次启用或更换列表时，保存设置会先下载规则。立即更新使用已保存的设置。</small>
+        {error && <p role="alert">{error.message}</p>}
+        {data && <div className="space-y-2 bg-muted rounded-xl p-4">
+          <div className="row flex-wrap gap-2">
+            <b>{data.updated ? "已加载" : "未加载"} · IPv4 {data.ipv4} · IPv6 {data.ipv6}</b>
+            <Button type="button" variant="outline" size="sm" onClick={refresh} disabled={busy || data.loading || data.paused}>
+              {busy || data.loading ? "更新中…" : "立即更新"}
+            </Button>
+          </div>
+          <small>上次成功：{data.updated ? date(data.updated) : "暂无"} · 下次更新：{data.paused ? "等待 Xray 出口" : data.next ? date(data.next) : "已关闭"}</small>
+          {data.failure && <p role="alert">{data.failure}</p>}
+        </div>}
+      </div>
+    </div>
   );
 }
 

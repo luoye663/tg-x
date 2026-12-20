@@ -65,6 +65,14 @@ export type Config = {
   Proxy: string;
   Exit: "" | "direct" | "socks5" | "xray";
   NodeID: string;
+  ProxyDNS: { Enabled: boolean; URL: string };
+  ChinaBypass: {
+    Enabled: boolean;
+    URLs: string[] | null;
+    DownloadExit: "direct" | "xray";
+    AutoUpdate: boolean;
+    IntervalHours: number;
+  };
   Version: number;
 };
 export type Task = {

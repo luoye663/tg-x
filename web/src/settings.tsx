@@ -418,6 +418,14 @@ export function Settings({ s }: { s: State }) {
           const exit = String(data.get("Exit"));
           next.Exit = exit === "direct" || exit === "socks5" ? exit : "xray";
           next.NodeID = next.Exit === "xray" ? exit : "";
+          next.ProxyDNS = { Enabled: data.has("proxyDNS"), URL: String(data.get("dohURL")).trim() };
+          next.ChinaBypass = {
+            Enabled: data.has("chinaBypass"),
+            URLs: String(data.get("ruleURLs")).split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+            DownloadExit: data.get("ruleExit") === "direct" ? "direct" : "xray",
+            AutoUpdate: data.has("ruleAuto"),
+            IntervalHours: Number(data.get("ruleHours")),
+          };
           save(next);
         }}
       >

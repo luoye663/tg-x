@@ -24,8 +24,52 @@ docker compose logs tg-x
 | TGX_UID / TGX_GID | 0 / 0 | 容器运行身份。可指定拥有两个挂载目录读写权限的非特权用户 |
 | TGX_SETUP_KEY | 自动生成 | 仅创建第一个管理员时使用 |
 | TGX_SECURE | 0 | 设为 1 后，浏览器只在 HTTPS 下发送登录 Cookie |
+| TGX_IPV6 | true | 在项目默认 Docker 网络开启 IPv4 / IPv6 双栈。仅用 IPv4 时可设为 false |
 
 数据目录与存储目录必须相互独立。数据目录应放在支持 SQLite WAL 的本地文件系统上，限制为服务账号访问。备份前先停止服务，一起保存数据目录和下载目录。一个数据目录只运行一个实例，绑定一个机器人身份。
+
+## 容器 IPv6
+
+Compose 默认启用双栈，由 Docker 为项目网络分配 IPv6 子网。管理员页面仍默认只发布到宿主机 `127.0.0.1:8080`。应用内部使用 IPv4 回环代理，不影响连接 IPv6 节点。
+
+1. 在运行 Docker Engine 的 Linux 主机上检查 IPv6 地址和路由。公网 IPv6 需要上游提供可用地址和路由；只有 `::1`、`fe80::` 或容器私有地址时，启用 Docker 双栈不能单独解决公网连接问题。
+
+   ```sh
+   ip -6 addr show scope global
+   ip -6 route show default
+   ip -6 route get 2606:4700:4700::1111
+   ```
+
+2. 使用新版 Docker Engine 和 Compose 插件。在 `.env` 中设置 `TGX_IPV6=true`。已存在的 IPv4 网络需要重建。先确认任务已结束、挂载目录和镜像选择正确，再执行以下命令。使用本地镜像的部署需设置 `TGX_IMAGE=tg-x:local`，或在以下每条命令中使用 `docker compose -f compose.yaml -f compose.build.yaml`。`down` 会短暂停服并移除项目网络，保留挂载的数据库和下载目录。
+
+   ```sh
+   docker compose config --quiet
+   docker compose down
+   docker compose up -d
+   docker compose ps
+   ```
+
+3. 检查网络、容器 IPv6 地址和路由。镜像内可以直接读取 `/proc`，无需安装 `ip`。
+
+   ```sh
+   cid=$(docker compose ps -q tg-x)
+   docker inspect -f '{{range $name, $net := .NetworkSettings.Networks}}{{$name}} IPv6={{$net.GlobalIPv6Address}} gateway={{$net.IPv6Gateway}}{{end}}' "$cid"
+   docker compose exec tg-x cat /proc/net/if_inet6
+   docker compose exec tg-x cat /proc/net/ipv6_route
+   ```
+
+容器应有 `eth0` 的 IPv6 地址和默认网关。若宿主机可用而容器无法出网，检查 Docker 的 IPv6 地址池、系统 IPv6 转发和防火墙的转发、回程及 NAT 规则。项目使用独立的 Compose bridge，无需开放管理端口或给容器特权。需回到 IPv4 时设置 `TGX_IPV6=false`，再按步骤 2 重建网络。
+
+### WSL2 宿主机
+
+先在 Windows PowerShell 用 `Get-NetRoute -AddressFamily IPv6 -DestinationPrefix ::/0` 检查上游路由。若 Windows 有 IPv6 而 WSL2 没有，在支持镜像网络的 Windows 11 22H2 或更新版本上更新 WSL（`wsl --update`），将以下配置合并到 `%UserProfile%\.wslconfig` 的 `[wsl2]` 段：
+
+```ini
+[wsl2]
+networkingMode=mirrored
+```
+
+保存工作后执行 `wsl --shutdown`（会停止所有 WSL 实例），重新启动发行版及 Docker，再按步骤 1 检查实际运行 Docker 的环境。若 Windows 自身没有 IPv6 默认路由，需先配置路由器、运营商或其他可用 IPv6 上游。恢复原网络模式时撤销该配置并再次重启 WSL。
 
 ## 从源码构建
 
